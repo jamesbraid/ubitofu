@@ -263,15 +263,18 @@ def _index_strings(
     children = list(expression.named_children)
     value = children[0] if structural and len(children) == 1 else None
     if value is not None and value.type == "literal_value":
-        literal = next(iter(value.named_children), None)
+        literal = next(iter(value.named_children), None)  # noqa: E501  # pragma: no mutate — equivalent: tree-sitter-hcl's literal_value always has exactly one named child, so the None default is never taken
         if literal is not None and literal.type == "string_lit":
             strings.append(_string_span(literal, source, attribute, path, structural=True))
         return
+    # pragma: no mutate start — equivalent: dropping next()'s None default;
+    # tree-sitter-hcl's collection_value always has exactly one named child
     collection = (
         next(iter(value.named_children), None)
         if value is not None and value.type == "collection_value"
         else None
     )
+    # pragma: no mutate end
     if collection is not None and collection.type == "tuple":
         elements = [child for child in collection.named_children if child.type == "expression"]
         for position, element in enumerate(elements):
@@ -290,6 +293,9 @@ def _index_strings(
                 continue
             key, item = (child for child in element.named_children if child.type == "expression")
             name = _static_object_key(key, source)
+            # pragma: no mutate start — equivalent: structural=None; structural is only
+            # read as a truth value at the top of _index_strings, where None is as falsy as
+            # False, and the other arguments are pinned by the hcl_index string tests
             _index_strings(
                 key,
                 source=source,
@@ -298,6 +304,7 @@ def _index_strings(
                 structural=False,
                 strings=strings,
             )
+            # pragma: no mutate end
             _index_strings(
                 item,
                 source=source,
@@ -311,6 +318,9 @@ def _index_strings(
         if child.type == "string_lit":
             strings.append(_string_span(child, source, attribute, path, structural=False))
         else:
+            # pragma: no mutate start — equivalent: structural=None; structural is only
+            # read as a truth value at the top of _index_strings, where None is as falsy as
+            # False, and the other arguments are pinned by the hcl_index string tests
             _index_strings(
                 child,
                 source=source,
@@ -319,6 +329,7 @@ def _index_strings(
                 structural=False,
                 strings=strings,
             )
+            # pragma: no mutate end
 
 
 def _string_span(
@@ -349,7 +360,7 @@ def _static_object_key(node: Any, source: bytes) -> str | None:
     if key.type == "variable_expr":
         return _node_text(source, key)
     if key.type == "literal_value":
-        literal = next(iter(key.named_children), None)
+        literal = next(iter(key.named_children), None)  # noqa: E501  # pragma: no mutate — equivalent: tree-sitter-hcl's literal_value always has exactly one named child, so the None default is never taken
         if literal is not None and literal.type == "string_lit":
             text = _node_text(source, literal)
             if "\\" not in text:

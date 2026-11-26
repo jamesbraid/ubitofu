@@ -7,10 +7,11 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 
-from ubitofu.hcl_index import BlockKey, ByteSpan, index_hcl
+from ubitofu.hcl_index import BlockKey, ByteSpan, _string_span, index_hcl
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "hcl"
 _CASES = json.loads((_FIXTURES / "corpus.json").read_text(encoding="utf-8"))["cases"]
@@ -175,3 +176,42 @@ def test_string_literals_follow_tuple_and_object_values_only() -> None:
         ("value", (), True, b'"l\\"m"', b'l\\"m'),
     ]
     assert index.strings[-1].attribute[0].kind == "nested"
+
+
+def test_object_keys_extend_the_value_path_only_when_static_and_unescaped() -> None:
+    """Catches naming a value by a numeric or escaped key whose text is not its name."""
+    source = (
+        b'resource "x" "keys" {\n'
+        b'  m = { name = "a", "quoted" = "b", 1 = "c", "q\\"r" = "d" }\n'
+        b"}\n"
+    )
+    index = index_hcl(path=PurePosixPath("keys.tf"), source=source)
+
+    assert [
+        (item.value_path, item.structural, source[item.content.start : item.content.end])
+        for item in index.strings
+    ] == [
+        (("name",), True, b"a"),
+        ((), False, b"quoted"),
+        (("quoted",), True, b"b"),
+        ((), False, b"c"),
+        ((), False, b'q\\"r'),
+        ((), False, b"d"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source", "start", "end"),
+    [
+        (b' "', 1, 2),
+        (b'"ab', 0, 3),
+        (b'ab"', 0, 3),
+    ],
+)
+def test_string_span_refuses_a_node_that_is_not_one_quoted_literal(
+    source: bytes, start: int, end: int
+) -> None:
+    """Catches splicing ids into bytes a future parser calls a string but are not quoted."""
+    node = SimpleNamespace(start_byte=start, end_byte=end)
+    with pytest.raises(ValueError, match="^parse failed: string literal is not quoted$"):
+        _string_span(node, source, (BlockKey("x", (), ()), "value"), (), structural=True)
