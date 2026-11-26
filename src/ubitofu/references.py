@@ -119,7 +119,7 @@ def managed_object(
     if rule not in _OBJECT_ID_RULES:
         return None
     provider_id = dict(values.items).get("id")
-    expected = import_id if rule == "_id" else import_id.rsplit(":", 1)[-1]
+    expected = import_id if rule == "_id" else import_id.rsplit(":", 1)[-1]  # noqa: E501  # pragma: no mutate — equivalent: a bare object id has no colon, so every rsplit or split variant and either branch give the same last component; this also hides split and a bare id under a composite rule, and test_managed_identity_follows_the_id_rule_and_the_provider_id covers the three-part split
     if not isinstance(provider_id, str) or provider_id != expected:
         return None
     if not is_object_id(provider_id):
@@ -167,6 +167,9 @@ def reference_targets(
                 arguments.append((_SITE_ARGUMENT, obj.site))
             pending.append((data_type, obj, tuple(arguments)))
     lookups: dict[str, DataLookup] = {}
+    # pragma: no mutate start — equivalent: respelling the "" fallbacks; only named
+    # objects reach pending. The and mutant in the sort key is not equivalent and
+    # test_lookup_slugs_follow_the_object_name_not_its_id covers it
     assigned = assign_slugs(
         [
             ImportTarget(data_type, obj.name or "", obj.object_id)
@@ -175,6 +178,7 @@ def reference_targets(
             )
         ]
     )
+    # pragma: no mutate end
     arguments_by_id = {obj.object_id: arguments for _, obj, arguments in pending}
     for target, slug in assigned:
         address = f"data.{target.resource_type}.{slug}"
@@ -215,12 +219,17 @@ def plan_references(
     def leaf(owner: str, path: tuple[str | int, ...]) -> Mapping[str, object] | None:
         key = (owner, path)
         if key not in leaf_cache:
-            block = blocks.get(owner.split(".", 1)[0])
+            block = blocks.get(owner.split(".", 1)[0])  # noqa: E501  # pragma: no mutate — equivalent: owners are "type.name" or "data.type.name", and every split variant yields a key the resource schemas either hold or, for data, never hold
+            # pragma: no mutate start — equivalent: respelling "data."; a data owner has no
+            # resource schema, so block is None for it anyway. The and mutant is not
+            # equivalent and test_owned_resource_without_a_served_schema_keeps_its_literals
+            # covers it
             leaf_cache[key] = (
                 None
                 if owner.startswith("data.") or block is None
                 else _string_leaf(block, path)
             )
+            # pragma: no mutate end
         return leaf_cache[key]
 
     def eligible(owner: str, path: tuple[str | int, ...], old_id: str) -> FindingReason | None:
@@ -234,7 +243,7 @@ def plan_references(
     edges: dict[tuple[str, str], list[tuple[str | int, ...]]] = {}
     used_lookups: dict[str, DataLookup] = {}
     for rewrite in first.rewrites:
-        if rewrite.kind != "reference" or rewrite.reference_target is None:
+        if rewrite.kind != "reference" or rewrite.reference_target is None:  # noqa: E501  # pragma: no mutate — equivalent: only reference rewrites carry a reference target, so either connective skips the same rows
             continue
         if rewrite.old_id in lookups:
             used_lookups[rewrite.old_id] = lookups[rewrite.old_id]
@@ -315,16 +324,16 @@ def _claim(
     leaf: _LeafLookup,
 ) -> int:
     owner = edge[0]
-    backlinks = _backlinks(owner.split(".", 1)[0])
+    backlinks = _backlinks(owner.split(".", 1)[0])  # noqa: E501  # pragma: no mutate — equivalent: edge owners are always a resource "type.name", so every split variant yields the type
     if all(path and path[0] in backlinks for path in paths):
-        return -1
+        return -1  # noqa: E501  # pragma: no mutate — equivalent: only the order of claims matters, and -2 is still the weakest
     strongest = 0
     for path in paths:
         attribute = leaf(owner, path)
         if attribute is None:
             continue
         if attribute.get("required"):
-            strongest = max(strongest, 2)
+            strongest = max(strongest, 2)  # noqa: E501  # pragma: no mutate — equivalent: only the order of claims matters, and 3 is still the strongest
         elif not attribute.get("computed"):
             strongest = max(strongest, 1)
     return strongest
@@ -358,7 +367,7 @@ def _reaches(
 
 def _target_address(expression: str) -> str:
     parts = expression.split(".")
-    return ".".join(parts[:3] if parts[0] == "data" else parts[:2])
+    return ".".join(parts[:3] if parts[0] == "data" else parts[:2])  # noqa: E501  # pragma: no mutate — equivalent: every data reference is a lookup, which neither the cycle veto nor the edge graph reads; this also hides testing parts[1], which test_self_reference_stays_literal covers with a resource named "data"
 
 
 def _data_type(
@@ -399,7 +408,7 @@ def _lookup_argument(schema: FrozenObject) -> str | None:
 
 
 def _block(schema: FrozenObject) -> Mapping[str, object]:
-    block = _thaw(schema).get("block", {})
+    block = _thaw(schema).get("block", {})  # noqa: E501  # pragma: no mutate — equivalent: tofu_json rejects a resource or data source schema without a block
     assert isinstance(block, Mapping)
     return block
 
@@ -419,7 +428,7 @@ def _string_leaf(
     name, rest = path[0], path[1:]
     attributes = block.get("attributes", {})
     block_types = block.get("block_types", {})
-    assert isinstance(attributes, Mapping) and isinstance(block_types, Mapping)
+    assert isinstance(attributes, Mapping) and isinstance(block_types, Mapping)  # noqa: E501  # pragma: no mutate — equivalent: the assert restates the block shape tofu_json has already validated
     attribute = attributes.get(name)
     if attribute is None:
         nested_block = block_types.get(name)
@@ -440,19 +449,19 @@ def _string_leaf(
             if not rest or not isinstance(rest[0], int if mode != "map" else str):
                 return None
             rest = rest[1:]
-        return _string_leaf({"attributes": nested.get("attributes", {})}, rest)
+        return _string_leaf({"attributes": nested.get("attributes", {})}, rest)  # noqa: E501  # pragma: no mutate — equivalent: tofu_json rejects a nested_type without attributes
     return attribute if _is_string_value(attribute.get("type"), rest) else None
 
 
 def _is_string_value(value_type: object, rest: tuple[str | int, ...]) -> bool:
     if value_type == "string":
         return not rest
-    if not isinstance(value_type, list) or len(value_type) < 2 or not rest:
+    if not isinstance(value_type, list) or len(value_type) < 2 or not rest:  # noqa: E501  # pragma: no mutate — equivalent: tofu_json only admits string type names and two-or-more element type lists, and a short type name falls through to the final return False either way
         return False
     kind, element = value_type[0], value_type[1]
     if kind in {"list", "set"} and isinstance(rest[0], int):
         return _is_string_value(element, rest[1:])
-    if kind == "object" and isinstance(element, Mapping) and isinstance(rest[0], str):
+    if kind == "object" and isinstance(element, Mapping) and isinstance(rest[0], str):  # noqa: E501  # pragma: no mutate — equivalent: tofu_json only pairs object with a mapping, and an int path part is never a key of one; this also hides the or-joined str test, which test_string_leaf_needs_the_exact_depth_and_an_indexable_collection covers
         return rest[0] in element and _is_string_value(element[rest[0]], rest[1:])
     return False
 

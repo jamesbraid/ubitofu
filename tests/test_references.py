@@ -23,6 +23,7 @@ from ubitofu.module_index import IndexedImport, ModuleIndex, index_effective_mod
 from ubitofu.outcomes import opaque_reference
 from ubitofu.reconcile_model import ControllerSnapshot, ProviderSchema
 from ubitofu.references import (
+    BrokenEdge,
     ManagedObject,
     _break_cycles,
     _string_leaf,
@@ -407,6 +408,7 @@ def test_managed_identity_follows_the_id_rule_and_the_provider_id() -> None:
     assert identity("unifi_network", hex_id, hex_id) == hex_id
     assert identity("unifi_network", _UUID["net_lan"], _UUID["net_lan"]) == _UUID["net_lan"]
     assert identity("unifi_wireguard_peer", f"{hex_id}:{peer}", peer) == peer
+    assert identity("unifi_wireguard_peer", f"default:{hex_id}:{peer}", peer) == peer
     # The provider may report the composite itself; then .id is not the peer id.
     assert identity("unifi_wireguard_peer", f"{hex_id}:{peer}", f"{hex_id}:{peer}") is None
     assert identity("unifi_network", hex_id, _HEX["net_iot"]) is None
@@ -418,6 +420,28 @@ def test_managed_identity_follows_the_id_rule_and_the_provider_id() -> None:
     assert identity("unifi_client", _MAC, _MAC) is None
     assert identity("unifi_setting", "default", "default") is None
     assert identity("unifi_unknown", hex_id, hex_id) is None
+    assert managed_object(
+        address="unifi_wireguard_peer.laptop",
+        resource_type="unifi_wireguard_peer",
+        import_id=f"{hex_id}:{peer}",
+        values=_object({"id": peer}),
+    ) == ManagedObject(
+        "unifi_wireguard_peer.laptop", "unifi_wireguard_peer", f"{hex_id}:{peer}", peer
+    )
+
+
+def test_an_object_imported_twice_is_rejected() -> None:
+    """Catches two resources silently competing for one object's references."""
+    zone = _HEX["zone_iot"]
+    with pytest.raises(ValueError, match=rf"^object id {zone} is imported twice$"):
+        reference_targets(
+            managed=[
+                ManagedObject("unifi_firewall_zone.a", "unifi_firewall_zone", zone, zone),
+                ManagedObject("unifi_firewall_zone.b", "unifi_firewall_zone", zone, zone),
+            ],
+            objects=[],
+            schema=_SCHEMA,
+        )
 
 
 def test_enumeration_captures_each_endpoint_object_once() -> None:
@@ -533,6 +557,24 @@ def test_lookups_name_their_blocks_from_the_object_name_and_carry_the_site() -> 
     )
 
 
+def test_lookup_slugs_follow_the_object_name_not_its_id() -> None:
+    """Catches lookup labels that swap when the controller re-keys its objects."""
+    zones = ("unifi_firewall_zone",)
+    targets = reference_targets(
+        managed=[],
+        objects=_objects(
+            (_ZONES, zones, _HEX["zone_iot"], "iot"),
+            (_ZONES, zones, _HEX["zone_internal"], "IoT"),
+        ),
+        schema=_SCHEMA,
+    )
+
+    assert {item.arguments[0][1]: item.address for _, item in targets.lookups} == {
+        "IoT": "data.unifi_firewall_zone.iot",
+        "iot": "data.unifi_firewall_zone.iot_2",
+    }
+
+
 def test_lookup_argument_comes_from_the_data_source_schema() -> None:
     """Catches a lookup by name against a data source that does not look up by name."""
 
@@ -559,6 +601,14 @@ def test_lookup_argument_comes_from_the_data_source_schema() -> None:
     assert lookups({"mac": name}) == []
     assert lookups({"id": optional_name}) == []
     assert lookups({"name": {"type": "string", "computed": True}}) == []
+    # A data source with no attributes at all has nothing to look up by.
+    attributeless = reference_targets(
+        managed=[],
+        objects=_objects(("rest/thing", ("unifi_thing",), _HEX["policy"], "Thing")),
+        schema=ProviderSchema((), (("unifi_thing", _object({"block": {}})),)),
+    )
+    assert attributeless.lookups == ()
+    assert attributeless.unresolvable == frozenset({_HEX["policy"]})
 
 
 @pytest.mark.parametrize(
@@ -632,6 +682,35 @@ def test_string_leaf_follows_object_maps_and_map_nesting() -> None:
     assert _string_leaf(block, ("byname", 0, "zone_id")) is None
     assert _string_leaf(block, ("secret",)) is None
     assert _string_leaf(block, ("keyed", "zone_id")) is None
+
+
+def test_string_leaf_needs_the_exact_depth_and_an_indexable_collection() -> None:
+    """Catches a reference into a map by position, a set without one, or past a leaf."""
+    zone_id = {"type": "string", "optional": True}
+    block = {
+        "block_types": {
+            "outer": {"nesting_mode": "list", "block": {"attributes": {"zone_id": zone_id}}},
+        },
+    }
+    nested = {
+        "attributes": {
+            "members": {
+                "optional": True,
+                "nested_type": {"nesting_mode": "set", "attributes": {"zone_id": zone_id}},
+            },
+            "rule": {"type": ["object", {"zone_id": "string"}], "optional": True},
+            "labels": {"type": ["map", "string"], "optional": True},
+        },
+    }
+
+    assert _string_leaf(block, ("outer", "zone_id")) == zone_id
+    assert _string_leaf(nested, ("members", 0, "zone_id")) == zone_id
+    assert _string_leaf(nested, ("members", "zone_id")) is None
+    assert _string_leaf(nested, ("rule", "zone_id")) is not None
+    assert _string_leaf(nested, ("rule", "zone_id", "x")) is None
+    assert _string_leaf(nested, ("labels", 0)) is None
+    # A map key that happens to spell a type name is still just a map key.
+    assert _string_leaf(nested, ("labels", "string")) is None
 
 
 def _leaves(
@@ -712,20 +791,34 @@ def test_independent_cycles_each_lose_exactly_one_edge() -> None:
         ("unifi_x.c", "unifi_x.d"),
     ]
     assert _break_cycles({("unifi_x.a", "unifi_x.b"): (("ref",),)}, leaves) == ()  # type: ignore[arg-type]
+    # The search from b must not loop on the c-d cycle it never leaves.
+    into = {
+        ("unifi_x.x", "unifi_x.b"): (("ref",),),
+        ("unifi_x.b", "unifi_x.c"): (("ref",),),
+        ("unifi_x.c", "unifi_x.d"): (("ref",),),
+        ("unifi_x.d", "unifi_x.c"): (("ref",),),
+    }
+    assert [
+        (item.owner, item.target)
+        for item in _break_cycles(into, _leaves({(o, ("ref",)): optional for o, _ in into}))  # type: ignore[arg-type]
+    ] == [("unifi_x.c", "unifi_x.d")]
 
 
-def test_self_reference_stays_literal(tmp_path: Path) -> None:
+# An object named "Data" gets the slug "data", which must not read as a data source.
+@pytest.mark.parametrize("name", ["iot", "data"])
+def test_self_reference_stays_literal(tmp_path: Path, name: str) -> None:
     """Catches a resource referencing its own id, which OpenTofu rejects as a cycle."""
     zone = _HEX["zone_iot"]
     (tmp_path / "generated.tf").write_bytes(
-        b'# ubitofu: generated\nresource "unifi_firewall_zone" "iot" {\n'
-        b'  name        = "IoT"\n'
+        f'# ubitofu: generated\nresource "unifi_firewall_zone" "{name}" {{\n'.encode()
+        + b'  name        = "IoT"\n'
         + f'  network_ids = ["{zone}"]\n'.encode()
         + b"}\n"
     )
     module = index_effective_module(workdir=tmp_path)
+    address = f"unifi_firewall_zone.{name}"
     targets = reference_targets(
-        managed=[ManagedObject("unifi_firewall_zone.iot", "unifi_firewall_zone", zone, zone)],
+        managed=[ManagedObject(address, "unifi_firewall_zone", zone, zone)],
         objects=[],
         schema=_SCHEMA,
     )
@@ -734,7 +827,7 @@ def test_self_reference_stays_literal(tmp_path: Path) -> None:
         module=module,
         targets=targets,
         schema=_SCHEMA,
-        owners=frozenset({"unifi_firewall_zone.iot"}),
+        owners=frozenset({address}),
         data_path=PurePosixPath("generated.tf"),
     )
 
@@ -783,6 +876,155 @@ def test_mapped_id_in_an_ineligible_attribute_is_reported(tmp_path: Path) -> Non
         ("ineligible_attribute", ("unknown_field",))
     ]
     assert [item.address for item in plan.lookups] == ["data.unifi_firewall_zone.internal"]
+
+
+def test_reference_plan_carries_the_rewrite_plan_and_the_broken_edges(tmp_path: Path) -> None:
+    """Catches a caller losing which edge of a cycle stayed literal, or the plan behind it."""
+    zone, network = _HEX["zone_iot"], _HEX["net_iot"]
+    (tmp_path / "generated.tf").write_bytes(
+        b'# ubitofu: generated\nresource "unifi_network" "iot" {\n'
+        + f'  name             = "IoT"\n  firewall_zone_id = "{zone}"\n}}\n\n'.encode()
+        + b'resource "unifi_firewall_zone" "iot" {\n'
+        + f'  name        = "IoT"\n  network_ids = ["{network}"]\n}}\n'.encode()
+    )
+    targets = reference_targets(
+        managed=[
+            ManagedObject("unifi_firewall_zone.iot", "unifi_firewall_zone", zone, zone),
+            ManagedObject("unifi_network.iot", "unifi_network", network, network),
+        ],
+        objects=[],
+        schema=_SCHEMA,
+    )
+
+    plan = plan_references(
+        module=index_effective_module(workdir=tmp_path),
+        targets=targets,
+        schema=_SCHEMA,
+        owners=frozenset({"unifi_firewall_zone.iot", "unifi_network.iot"}),
+        data_path=PurePosixPath("generated.tf"),
+    )
+
+    assert plan.broken == (
+        BrokenEdge("unifi_network.iot", "unifi_firewall_zone.iot", (("firewall_zone_id",),)),
+    )
+    assert [
+        (item.owner, item.attribute_path, item.replacement) for item in plan.plan.rewrites
+    ] == [("unifi_firewall_zone.iot", ("network_ids", 0), "unifi_network.iot.id")]
+    assert plan.candidates == plan.plan.candidates
+
+
+def test_reference_to_a_resource_missing_from_the_module_is_rejected(tmp_path: Path) -> None:
+    """Catches writing a reference OpenTofu cannot resolve."""
+    network = _HEX["net_iot"]
+    (tmp_path / "generated.tf").write_bytes(
+        b'# ubitofu: generated\nresource "unifi_firewall_zone" "iot" {\n'
+        + f'  name        = "IoT"\n  network_ids = ["{network}"]\n}}\n'.encode()
+    )
+    targets = reference_targets(
+        managed=[ManagedObject("unifi_network.gone", "unifi_network", network, network)],
+        objects=[],
+        schema=_SCHEMA,
+    )
+
+    with pytest.raises(
+        ValueError, match=r"^reference target unifi_network\.gone is not in the module$"
+    ):
+        plan_references(
+            module=index_effective_module(workdir=tmp_path),
+            targets=targets,
+            schema=_SCHEMA,
+            owners=frozenset({"unifi_firewall_zone.iot"}),
+            data_path=PurePosixPath("generated.tf"),
+        )
+
+
+def test_ids_outside_the_owners_neither_rewrite_nor_add_lookups(tmp_path: Path) -> None:
+    """Catches an operator's literal pulling a data block, or a rewrite, into generation."""
+    zone = _HEX["zone_internal"]
+    (tmp_path / "generated.tf").write_bytes(
+        b'# ubitofu: generated\nresource "unifi_network" "lan" {\n  name = "LAN"\n}\n'
+    )
+    (tmp_path / "main.tf").write_bytes(
+        f'resource "unifi_network" "operator" {{\n  firewall_zone_id = "{zone}"\n}}\n'.encode()
+    )
+    targets = reference_targets(
+        managed=[],
+        objects=_objects((_ZONES, ("unifi_firewall_zone",), zone, "Internal")),
+        schema=_SCHEMA,
+    )
+
+    plan = plan_references(
+        module=index_effective_module(workdir=tmp_path),
+        targets=targets,
+        schema=_SCHEMA,
+        owners=frozenset({"unifi_network.lan"}),
+        data_path=PurePosixPath("generated.tf"),
+    )
+
+    assert plan.candidates == ()
+    assert plan.lookups == ()
+    assert plan.findings == ()
+
+
+def test_owned_resource_without_a_served_schema_keeps_its_literals(tmp_path: Path) -> None:
+    """Catches guessing which attributes of an unknown resource type can hold a reference."""
+    zone = _HEX["zone_iot"]
+    (tmp_path / "generated.tf").write_bytes(
+        b'# ubitofu: generated\nresource "unifi_unserved" "x" {\n'
+        + f'  zone_id = "{zone}"\n}}\n'.encode()
+    )
+    targets = reference_targets(
+        managed=[ManagedObject("unifi_firewall_zone.iot", "unifi_firewall_zone", zone, zone)],
+        objects=[],
+        schema=_SCHEMA,
+    )
+
+    plan = plan_references(
+        module=index_effective_module(workdir=tmp_path),
+        targets=targets,
+        schema=_SCHEMA,
+        owners=frozenset({"unifi_unserved.x"}),
+        data_path=PurePosixPath("generated.tf"),
+    )
+
+    assert plan.candidates == ()
+    assert [(item.reason, item.owner, item.attribute_path) for item in plan.findings] == [
+        ("ineligible_attribute", "unifi_unserved.x", ("zone_id",))
+    ]
+
+
+@pytest.mark.parametrize("tail", [b"# keep X\n", b"# keep \t\n\n\n"])
+def test_data_blocks_append_after_the_destination_bytes(tmp_path: Path, tail: bytes) -> None:
+    """Catches trimming anything but the destination's final newlines before a data block."""
+    zone = _HEX["zone_internal"]
+    head = (
+        b'# ubitofu: generated\nresource "unifi_network" "lan" {\n'
+        + f'  firewall_zone_id = "{zone}"\n}}\n'.encode()
+    )
+    (tmp_path / "generated.tf").write_bytes(head + tail)
+    targets = reference_targets(
+        managed=[],
+        objects=_objects((_ZONES, ("unifi_firewall_zone",), zone, "Internal")),
+        schema=_SCHEMA,
+    )
+
+    plan = plan_references(
+        module=index_effective_module(workdir=tmp_path),
+        targets=targets,
+        schema=_SCHEMA,
+        owners=frozenset({"unifi_network.lan"}),
+        data_path=PurePosixPath("generated.tf"),
+    )
+
+    rewritten = head.replace(f'"{zone}"'.encode(), b"data.unifi_firewall_zone.internal.id")
+    assert dict(plan.candidates)[PurePosixPath("generated.tf")] == (
+        rewritten
+        + tail.rstrip(b"\n")
+        + b'\n\ndata "unifi_firewall_zone" "internal" {\n'
+        b'  name = "Internal"\n'
+        b'  site = "default"\n'
+        b"}\n"
+    )
 
 
 def test_unused_lookups_add_no_data_blocks(tmp_path: Path) -> None:
