@@ -13,6 +13,7 @@ from hypothesis import strategies as st
 
 from ubitofu.errors import UbitofuError
 from ubitofu.id_migration import (
+    FindingReason,
     IdMigrationPlan,
     IdReplacement,
     LiteralReplacement,
@@ -418,8 +419,8 @@ def test_reference_targets_are_checked_against_the_rewritten_module(tmp_path: Pa
 @pytest.mark.parametrize(
     ("mapping", "message"),
     [
-        ({"": LiteralReplacement(_uuid("a1"))}, "not a 24-hex object id"),
-        ({"not-an-object-id": LiteralReplacement(_uuid("a1"))}, "not a 24-hex object id"),
+        ({"": LiteralReplacement(_uuid("a1"))}, "not a 24-hex or UUID object id"),
+        ({"not-an-object-id": LiteralReplacement(_uuid("a1"))}, "not a 24-hex or UUID object id"),
         ({ZONE_IOT: LiteralReplacement("")}, "empty or not a plain id"),
         ({ZONE_IOT: LiteralReplacement('a"b')}, "empty or not a plain id"),
         ({ZONE_IOT: LiteralReplacement("site:x")}, "empty or not a plain id"),
@@ -509,6 +510,126 @@ def test_reference_to_the_owning_block_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="unifi_x.a would reference itself"):
         plan_id_migration(module, {ZONE_IOT: ReferenceReplacement("unifi_x.a.id")})
+
+
+def test_uuid_ids_are_mapped_and_reported_like_hex_ids(tmp_path: Path) -> None:
+    """Catches treating Network 11 UUIDs as opaque strings once they are the current ids."""
+    stale = _uuid("d9")
+    source = (
+        'resource "unifi_x" "a" {\n'
+        f'  zone_id     = "{_uuid("a1")}"\n'
+        f'  network_ids = ["{stale}", "{_uuid("a1").upper()}", "not-{stale}"]\n'
+        "}\n"
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source),
+        {_uuid("a1"): ReferenceReplacement("unifi_firewall_zone.iot.id")},
+    )
+
+    assert [(item.attribute_path, item.replacement) for item in plan.rewrites] == [
+        (("zone_id",), "unifi_firewall_zone.iot.id")
+    ]
+    assert [(item.reason, item.attribute_path, item.value) for item in plan.findings] == [
+        ("unmapped_object_id", ("network_ids", 0), stale),
+        ("unmapped_object_id", ("network_ids", 1), _uuid("a1").upper()),
+    ]
+
+
+@pytest.mark.parametrize(
+    "old_id",
+    [
+        "00000000-0000-4000-8000-00000000000",
+        "00000000-0000-4000-8000-0000000000000",
+        "0000000000004000800000000000000a",
+        "g0000000-0000-4000-8000-000000000000",
+        "a1000000000000000000000",
+    ],
+)
+def test_near_miss_object_ids_are_rejected(tmp_path: Path, old_id: str) -> None:
+    """Catches widening the old-id shape past 24-hex and dashed UUIDs."""
+    module = _module(tmp_path, b'resource "unifi_x" "a" {\n  name = "a"\n}\n')
+    with pytest.raises(ValueError, match="not a 24-hex or UUID object id"):
+        plan_id_migration(module, {old_id: LiteralReplacement(_uuid("a1"))})
+
+
+def test_reference_keeping_its_own_import_id_leaves_the_import_block(tmp_path: Path) -> None:
+    """Catches generation having to invent a new id to keep its own import literal."""
+    source = (
+        'resource "unifi_vpn_server" "wg" {\n  name = "wg"\n}\n\n'
+        f'resource "unifi_wireguard_peer" "laptop" {{\n  network_id = "{NET_WG}"\n}}\n\n'
+        f'import {{\n  to = unifi_vpn_server.wg\n  id = "{NET_WG}"\n}}\n\n'
+        f'import {{\n  to = unifi_wireguard_peer.laptop\n  id = "{NET_WG}:{PEER}"\n}}\n'
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source),
+        {
+            NET_WG: ReferenceReplacement("unifi_vpn_server.wg.id", import_id=NET_WG),
+            PEER: ReferenceReplacement("unifi_wireguard_peer.laptop.id", import_id=PEER),
+        },
+    )
+
+    assert [(item.kind, item.owner, item.replacement) for item in plan.rewrites] == [
+        ("reference", "unifi_wireguard_peer.laptop", "unifi_vpn_server.wg.id")
+    ]
+    assert plan.rewrites[0].target_exists is True
+    assert _rewritten(plan).count(NET_WG.encode()) == 2
+    assert plan.findings == ()
+    assert plan.not_found == ()
+
+
+def test_vetoed_occurrences_stay_literal_and_report_the_veto(tmp_path: Path) -> None:
+    """Catches a caller's veto being ignored or dropped from the findings."""
+    source = (
+        'resource "unifi_x" "a" {\n'
+        f'  keep = "{ZONE_IOT}"\n'
+        f'  swap = "{ZONE_IOT}"\n'
+        "}\n"
+    ).encode()
+    calls: list[tuple[str, tuple[str | int, ...], str]] = []
+
+    def veto(owner: str, path: tuple[str | int, ...], old_id: str) -> FindingReason | None:
+        calls.append((owner, path, old_id))
+        return "reference_cycle" if path == ("keep",) else None
+
+    plan = plan_id_migration(
+        _module(tmp_path, source),
+        {ZONE_IOT: ReferenceReplacement("unifi_firewall_zone.iot.id")},
+        veto=veto,
+    )
+
+    assert calls == [
+        ("unifi_x.a", ("keep",), ZONE_IOT),
+        ("unifi_x.a", ("swap",), ZONE_IOT),
+    ]
+    assert [item.attribute_path for item in plan.rewrites] == [("swap",)]
+    assert [(item.reason, item.attribute_path, item.line) for item in plan.findings] == [
+        ("reference_cycle", ("keep",), 2)
+    ]
+    assert plan.not_found == ()
+
+
+def test_owner_scope_leaves_other_blocks_unread(tmp_path: Path) -> None:
+    """Catches a scoped caller rewriting or reporting blocks it does not own."""
+    source = (
+        f'resource "unifi_x" "mine" {{\n  zone_id = "{ZONE_IOT}"\n  other = "{ABSENT}"\n}}\n\n'
+        f'resource "unifi_x" "theirs" {{\n  zone_id = "{ZONE_IOT}"\n  other = "{ABSENT}"\n}}\n\n'
+        f'import {{\n  to = unifi_x.theirs\n  id = "{ZONE_LAN}"\n}}\n'
+    ).encode()
+    (tmp_path / "legacy.tf.json").write_text(
+        '{"resource": {"unifi_x": {"json": {"zone_id": "' + ZONE_IOT + '"}}}}'
+    )
+    plan = plan_id_migration(
+        _module(tmp_path, source),
+        {
+            ZONE_IOT: ReferenceReplacement("unifi_firewall_zone.iot.id"),
+            ZONE_LAN: LiteralReplacement(_uuid("a2")),
+        },
+        owners=frozenset({"unifi_x.mine"}),
+    )
+
+    assert [item.owner for item in plan.rewrites] == ["unifi_x.mine"]
+    assert [(item.owner, item.value) for item in plan.findings] == [("unifi_x.mine", ABSENT)]
+    assert plan.not_found == (ZONE_LAN,)
 
 
 def test_inactive_sources_are_neither_rewritten_nor_reported(tmp_path: Path) -> None:

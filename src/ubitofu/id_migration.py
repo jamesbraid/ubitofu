@@ -9,6 +9,10 @@ is pure over a ModuleIndex: it anchors one byte patch per id occurrence and
 reports everything it found but would not touch, so the caller can decide
 what to do about stale references. Committing reuses the recoverable file
 transaction.
+
+Generation uses the same planner to turn the ids it has just written into
+references, so the ids it maps are whatever the controller uses today: 24-hex
+before Network 11 and UUIDs after it.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Literal, TypeAlias
@@ -38,7 +42,12 @@ from .reconcile_renderer import ProposedFile
 from .runtime import RuntimeSession
 from .values import FrozenObject, FrozenValue
 
-_OBJECT_ID = re.compile(r"[0-9a-fA-F]{24}")
+# Network 10 object ids are 24 hex digits; Network 11 re-keys them to UUIDs.
+# Anything else is not an object id this module may map or call stale.
+_OBJECT_ID = re.compile(
+    r"[0-9a-fA-F]{24}"
+    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
 # New ids are spliced into quoted literals byte for byte, so they must need no
 # HCL escaping, and must not contain the composite import id separator.
 _NEW_ID = re.compile(r"[0-9A-Za-z_-]+")
@@ -48,6 +57,11 @@ _IMPORT_SEPARATOR = ":"
 _UNCHECKED_ROOTS = frozenset(
     {"var", "local", "module", "each", "count", "path", "terraform", "self"}
 )
+
+
+def is_object_id(value: str) -> bool:
+    """Whether *value* has the shape of a controller object id."""
+    return _OBJECT_ID.fullmatch(value) is not None
 
 
 @dataclass(frozen=True)
@@ -62,7 +76,9 @@ class ReferenceReplacement:
     """Replace each whole literal holding the old id with a reference expression.
 
     Import block ids must stay literal, so an old id that is also an import id
-    needs ``import_id``: the literal id the import block takes instead.
+    needs ``import_id``: the literal id the import block takes instead. An
+    ``import_id`` equal to the old id keeps the import block as it is, which is
+    how generation points other objects at a resource it is still importing.
     """
 
     expression: str
@@ -77,7 +93,15 @@ FindingReason: TypeAlias = Literal[
     "outside_resource_or_data",
     "nonstructural_expression",
     "escaped_literal",
+    "ineligible_attribute",
+    "reference_cycle",
+    "no_data_source",
 ]
+
+# Called for each mapped id in a resource or data attribute before it is
+# rewritten, with the owning address, the attribute path and the old id. A
+# returned reason keeps the literal and reports it instead.
+OccurrenceVeto: TypeAlias = Callable[[str, tuple[str | int, ...], str], FindingReason | None]
 
 
 @dataclass(frozen=True)
@@ -151,22 +175,40 @@ class _Occurrence:
 
 
 def plan_id_migration(
-    module: ModuleIndex, mapping: Mapping[str, IdReplacement]
+    module: ModuleIndex,
+    mapping: Mapping[str, IdReplacement],
+    *,
+    veto: OccurrenceVeto | None = None,
+    owners: frozenset[str] | None = None,
 ) -> IdMigrationPlan:
-    """Plan every id rewrite for *mapping* without reading or writing files."""
+    """Plan every id rewrite for *mapping* without reading or writing files.
+
+    With *owners*, only literals inside those resource, data or import target
+    addresses are rewritten or reported, so a caller that owns part of a module
+    leaves the rest of it alone.
+    """
     references = _validate_mapping(module, mapping)
     rewrites: list[IdRewrite] = []
     findings: list[IdFinding] = []
+    kept: set[str] = set()
     patches: dict[PurePosixPath, list[BytePatch]] = {}
     for source in module.sources:
         if not source.active:
             continue
         if source.hcl is None:
             if source.json_value is not None:
-                findings.extend(_json_findings(source, mapping))
+                findings.extend(
+                    finding
+                    for finding in _json_findings(source, mapping)
+                    if owners is None or finding.owner in owners
+                )
             continue
         for occurrence in _native_occurrences(module, source):
-            _plan_occurrence(occurrence, mapping, references, rewrites, findings, patches)
+            if owners is not None and occurrence.owner not in owners:
+                continue
+            _plan_occurrence(
+                occurrence, mapping, references, veto, rewrites, findings, kept, patches
+            )
 
     sources = {source.relative_path: source.source for source in module.sources}
     candidates = tuple(
@@ -184,7 +226,7 @@ def plan_id_migration(
         else replace(rewrite, target_exists=rewrite.reference_target in addresses)
         for rewrite in sorted(rewrites, key=lambda item: (item.source_path, item.span))
     )
-    seen = {rewrite.old_id for rewrite in rewrites}
+    seen = {rewrite.old_id for rewrite in rewrites} | kept
     seen.update(finding.value for finding in findings if finding.value in mapping)
     return IdMigrationPlan(
         module=module,
@@ -260,7 +302,7 @@ def _validate_mapping(
     expressions: dict[str, str] = {}
     for old_id, replacement in mapping.items():
         if not _OBJECT_ID.fullmatch(old_id):
-            raise ValueError(f"old id is not a 24-hex object id: {old_id!r}")
+            raise ValueError(f"old id is not a 24-hex or UUID object id: {old_id!r}")
         if isinstance(replacement, LiteralReplacement):
             literal: str | None = replacement.new_id
         elif isinstance(replacement, ReferenceReplacement):
@@ -274,7 +316,10 @@ def _validate_mapping(
             references[old_id] = _parse_reference(replacement.expression)
         else:
             raise ValueError(f"unsupported replacement for {old_id}")
-        if literal is None:
+        # A reference that keeps its own import id produces no new id.
+        if literal is None or (
+            isinstance(replacement, ReferenceReplacement) and literal == old_id
+        ):
             continue
         if not _NEW_ID.fullmatch(literal):
             raise ValueError(f"new id for {old_id} is empty or not a plain id: {literal!r}")
@@ -377,8 +422,10 @@ def _plan_occurrence(
     occurrence: _Occurrence,
     mapping: Mapping[str, IdReplacement],
     references: Mapping[str, _Reference],
+    veto: OccurrenceVeto | None,
     rewrites: list[IdRewrite],
     findings: list[IdFinding],
+    kept: set[str],
     patches: dict[PurePosixPath, list[BytePatch]],
 ) -> None:
     source = occurrence.source.source
@@ -416,6 +463,9 @@ def _plan_occurrence(
                     f"import id for {occurrence.owner} must stay literal: map {component} "
                     "to a reference with an import_id"
                 )
+            if new_id == component:
+                kept.add(component)
+                continue
             rewrites.append(
                 IdRewrite(
                     path,
@@ -442,6 +492,10 @@ def _plan_occurrence(
         return
     if not occurrence.literal.structural:
         findings.append(_finding(occurrence, "nonstructural_expression", text))
+        return
+    vetoed = None if veto is None else veto(occurrence.owner, occurrence.attribute_path, text)
+    if vetoed is not None:
+        findings.append(_finding(occurrence, vetoed, text))
         return
     if isinstance(replacement, LiteralReplacement):
         span = literal.content
