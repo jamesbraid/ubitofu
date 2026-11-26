@@ -523,6 +523,57 @@ def test_parse_state_and_provider_schema_copy_nested_external_values():
     assert schema.resources[0][0] == "unifi_network"
 
 
+def test_provider_schema_keeps_data_sources_apart_from_resources():
+    """Catches a data source schema leaking into the managed resource set, or lost."""
+    block = {"block": {"attributes": {"name": {"required": True, "type": "string"}}}}
+    schema = parse_provider_schema({
+        "format_version": "1.0",
+        "provider_schemas": {
+            "synthetic/provider": {
+                "resource_schemas": {"unifi_network": block},
+                "data_source_schemas": {"unifi_firewall_zone": block, "unifi_network": block},
+            }
+        },
+    })
+
+    assert [name for name, _ in schema.resources] == ["unifi_network"]
+    assert [name for name, _ in schema.data_sources] == [
+        "unifi_firewall_zone",
+        "unifi_network",
+    ]
+
+
+@pytest.mark.parametrize(
+    "data_sources",
+    [
+        [],
+        {"unifi_firewall_zone": {"block": {"attributes": {"name": {"required": True}}}}},
+    ],
+)
+def test_provider_schema_rejects_malformed_data_sources(data_sources):
+    with pytest.raises(ExternalDocumentError):
+        parse_provider_schema({
+            "format_version": "1.0",
+            "provider_schemas": {"synthetic/provider": {"data_source_schemas": data_sources}},
+        })
+
+
+def test_provider_schema_rejects_conflicting_data_sources_across_providers():
+    def provider(kind: str) -> dict[str, object]:
+        attribute = {"required": True, "type": kind}
+        return {
+            "data_source_schemas": {
+                "unifi_firewall_zone": {"block": {"attributes": {"name": attribute}}}
+            }
+        }
+
+    with pytest.raises(ExternalDocumentError):
+        parse_provider_schema({
+            "format_version": "1.0",
+            "provider_schemas": {"a/unifi": provider("string"), "b/unifi": provider("number")},
+        })
+
+
 def test_parse_state_retains_value_free_sensitivity_masks():
     state = parse_state_document({
         "format_version": "1.0",

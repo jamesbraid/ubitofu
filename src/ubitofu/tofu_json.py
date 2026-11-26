@@ -111,28 +111,32 @@ def parse_provider_schema(value: object) -> ProviderSchema:
     _, document = validate_document_header(value, kind="provider_schema")
     providers = _mapping_field(document, "provider_schemas", kind="provider_schema")
     resources: dict[str, FrozenObject] = {}
+    data_sources: dict[str, FrozenObject] = {}
     for provider in providers.values():
         if not isinstance(provider, Mapping):
             raise ExternalDocumentError("provider_schema", "provider", "invalid document")
-        raw_resources = provider.get("resource_schemas", {})
-        if not isinstance(raw_resources, Mapping):
-            raise ExternalDocumentError(
-                "provider_schema", "resource_schemas", "invalid document"
-            )
-        for resource_type, raw_schema in raw_resources.items():
-            if not isinstance(resource_type, str):
-                raise ExternalDocumentError(
-                    "provider_schema", "resource_type", "invalid document"
-                )
-            _validate_provider_resource_schema(raw_schema)
-            schema = _frozen_object(raw_schema, "provider_schema", "resource_schema")
-            existing = resources.get(resource_type)
-            if existing is not None and existing != schema:
-                raise ExternalDocumentError(
-                    "provider_schema", "resource_type", "invalid document"
-                )
-            resources[resource_type] = schema
-    return ProviderSchema(tuple(sorted(resources.items())))
+        _collect_schemas(provider, "resource_schemas", resources)
+        _collect_schemas(provider, "data_source_schemas", data_sources)
+    return ProviderSchema(
+        tuple(sorted(resources.items())), tuple(sorted(data_sources.items()))
+    )
+
+
+def _collect_schemas(
+    provider: Mapping[object, object], section: str, collected: dict[str, FrozenObject]
+) -> None:
+    raw_schemas = provider.get(section, {})
+    if not isinstance(raw_schemas, Mapping):
+        raise ExternalDocumentError("provider_schema", section, "invalid document")
+    for resource_type, raw_schema in raw_schemas.items():
+        if not isinstance(resource_type, str):
+            raise ExternalDocumentError("provider_schema", "resource_type", "invalid document")
+        _validate_provider_resource_schema(raw_schema)
+        schema = _frozen_object(raw_schema, "provider_schema", "resource_schema")
+        existing = collected.get(resource_type)
+        if existing is not None and existing != schema:
+            raise ExternalDocumentError("provider_schema", "resource_type", "invalid document")
+        collected[resource_type] = schema
 
 
 def _validate_provider_resource_schema(value: object) -> None:

@@ -123,6 +123,7 @@ class PlanDocument:
 @dataclass(frozen=True)
 class ProviderSchema:
     resources: tuple[tuple[str, FrozenObject], ...]
+    data_sources: tuple[tuple[str, FrozenObject], ...] = ()
 
 
 @dataclass(frozen=True)
