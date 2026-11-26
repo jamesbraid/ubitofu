@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import uuid
 from collections.abc import Iterable, Mapping
@@ -99,6 +100,12 @@ _ITEM_VOCABULARY: dict[str, tuple[Literal["info", "warning", "blocking"], str]] 
     "health_subsystem_added": ("info", "health subsystem added"),
     "health_subsystem_missing": ("blocking", "health subsystem is missing"),
     "health_baseline_missing": ("blocking", "health baseline is unavailable"),
+    "object_id_rehomed": ("info", "provider re-homed the object id"),
+    "object_id_matched": ("warning", "object must be re-imported under its new id"),
+    "object_id_vanished": ("warning", "object vanished and nothing replaces it"),
+    "object_id_deferred": ("warning", "object was not planned around a refused object"),
+    "object_id_left_literal": ("warning", "object id left literal"),
+    "rekey_blocked": ("blocking", "id migration blocked"),
 }
 
 
@@ -107,14 +114,14 @@ class _CommandProfile:
     summary: str
     items: Mapping[str, tuple[Literal["info", "warning", "blocking"], str]]
     digest_names: frozenset[str]
-    payload_kind: Literal["none", "preview", "health"]
+    payload_kind: Literal["none", "preview", "health", "rekey"]
 
 
 def _profile(
     summary: str,
     reasons: frozenset[str],
     digest_names: frozenset[str],
-    payload_kind: Literal["none", "preview", "health"],
+    payload_kind: Literal["none", "preview", "health", "rekey"],
 ) -> _CommandProfile:
     return _CommandProfile(
         summary,
@@ -216,6 +223,24 @@ COMMAND_PROFILES: Mapping[str, _CommandProfile] = MappingProxyType(
             frozenset({"controller", "provider_schema"}),
             "none",
         ),
+        "rekey": _profile(
+            "id migration complete",
+            frozenset(
+                {
+                    "object_id_rehomed",
+                    "object_id_matched",
+                    "object_id_vanished",
+                    "object_id_deferred",
+                    "object_id_left_literal",
+                    "controller_id_change_ambiguous",
+                    "json_source_read_only",
+                    "rekey_blocked",
+                    "no_change",
+                }
+            ),
+            frozenset({"active_source", "controller"}),
+            "rekey",
+        ),
         "health_snapshot": _profile(
             "health snapshot complete",
             frozenset({"health_snapshot_captured", "health_snapshot_failed", "advisory"}),
@@ -243,6 +268,45 @@ COMMAND_PROFILES: Mapping[str, _CommandProfile] = MappingProxyType(
 )
 HEALTH_RANKS: Mapping[str, int] = MappingProxyType(
     {"ok": 0, "warning": 1, "error": 2, "unknown": 3}
+)
+# The id migration receipt names object ids on purpose: the operator's import
+# commands need them, and committed HCL already carries them.
+_NONE = type(None)
+_PREVIEW_KEYS = frozenset({"changed_paths", "candidate_digests"})
+_REKEY_ROWS: Mapping[str, Mapping[str, tuple[type, ...]]] = MappingProxyType(
+    {
+        "mappings": {"address": (str,), "old_id": (str,), "new_id": (str,), "source": (str,)},
+        "refused": {
+            "address": (str,),
+            "origin": (str,),
+            "old_id": (str, _NONE),
+            "status": (str,),
+            "import_id": (str, _NONE),
+        },
+        "rewrites": {
+            "source_path": (str,),
+            "line": (int,),
+            "kind": (str,),
+            "owner": (str,),
+            "old_id": (str,),
+            "replacement": (str,),
+            "reason": (str, _NONE),
+        },
+        "literals": {
+            "source_path": (str,),
+            "line": (int, _NONE),
+            "owner": (str,),
+            "attribute_path": (str,),
+            "value": (str,),
+            "reason": (str,),
+        },
+    }
+)
+_REKEY_SECTIONS = (
+    ("Id mappings:", "mappings", "{address} {old_id} -> {new_id} ({source})"),
+    ("Refused or replaced objects:", "refused", "{address} {old_id} {status} ({origin})"),
+    ("Rewrites:", "rewrites", "{source_path}:{line} {kind} {old_id} -> {replacement}"),
+    ("Left literal:", "literals", "{source_path}:{line} {owner} {attribute_path} {value}"),
 )
 
 
@@ -400,7 +464,10 @@ def render_human(outcome: CommandOutcome) -> str:
         if item.subject is not None:
             location += f" {item.subject.kind}={item.subject.identifier}"
         lines.append(f"{item.severity} {item.reason_code}{location}: {item.message}")
-    if _command_profile(outcome.command).payload_kind == "preview":
+    payload_kind = _command_profile(outcome.command).payload_kind
+    if payload_kind == "rekey":
+        lines.extend(_render_rekey(outcome.payload))
+    if payload_kind in {"preview", "rekey"}:
         changed_paths = _preview_changed_paths(outcome.payload)
         if changed_paths:
             lines.append("Changed paths:")
@@ -878,6 +945,33 @@ def _validate_source_path(value: str | None) -> None:
         raise ValueError("invalid public source path")
 
 
+def _render_rekey(payload: FrozenValue | None) -> list[str]:
+    values = cast(dict[str, object], _thaw(payload))  # noqa: E501  # pragma: no mutate — equivalent: cast does nothing at runtime
+    lines: list[str] = []
+    for title, name, row_format in _REKEY_SECTIONS:
+        rows = cast(list[dict[str, object]], values[name])  # noqa: E501  # pragma: no mutate — equivalent: cast does nothing at runtime
+        if rows:
+            lines.append(title)
+        for row in rows:
+            reason = row.get("reason")
+            suffix = "" if reason is None else f" ({reason})"
+            lines.append("  " + row_format.format(**row) + suffix)
+    deferred = cast(list[str], values["deferred"])  # noqa: E501  # pragma: no mutate — equivalent: cast does nothing at runtime
+    if deferred:
+        lines.append("Not planned until the refused objects are imported again:")
+        lines.extend(f"  {address}" for address in deferred)
+    steps = cast(list[list[str]], values["steps"])  # noqa: E501  # pragma: no mutate — equivalent: cast does nothing at runtime
+    if steps:
+        lines.append(
+            "Then run, in order:"
+            if values["written"]
+            else "Run again with --write, then run, in order:"
+        )
+        lines.extend("  " + shlex.join(step) for step in steps)
+        lines.append("The last plan must report no changes.")
+    return lines
+
+
 def _render_attribute_path(path: tuple[str | int, ...]) -> str:
     rendered = ""
     for segment in path:
@@ -901,6 +995,8 @@ def _validate_payload(
         raise ValueError("unsupported public outcome payload")
     if profile.payload_kind == "preview":
         return _validate_preview_payload(payload, command=command)
+    if profile.payload_kind == "rekey":
+        return _validate_rekey_payload(payload)
     return _validate_health_payload(payload)
 
 
@@ -947,6 +1043,41 @@ def _validate_preview_payload(payload: FrozenObject, *, command: str) -> FrozenV
             "candidate_digests": [list(candidate) for candidate in sorted(candidates)],
         }
     )
+
+
+def _validate_rekey_payload(payload: FrozenObject) -> FrozenValue:
+    values = dict(payload.items)
+    if set(values) != {*_REKEY_ROWS, "deferred", "steps", "written", *_PREVIEW_KEYS}:
+        raise ValueError("unsupported public outcome payload")
+    previewed = FrozenObject(tuple((key, values[key]) for key in sorted(_PREVIEW_KEYS)))
+    preview = _validate_preview_payload(previewed, command="rekey")  # noqa: E501  # pragma: no mutate — equivalent: respelling "rekey", since the preview validator only reads its command to admit generate's COVERAGE.md; this also hides dropping previewed, which test_rekey_payload_keeps_every_row_and_sorts_preview_paths covers
+    for name, columns in _REKEY_ROWS.items():
+        rows = values[name]
+        if not isinstance(rows, tuple):
+            raise ValueError("unsupported public outcome payload")
+        for row in rows:
+            if not isinstance(row, FrozenObject) or {key for key, _ in row.items} != set(columns):
+                raise ValueError("unsupported public outcome payload")
+            if any(
+                isinstance(item, bool) or not isinstance(item, columns[key])
+                for key, item in row.items
+            ):
+                raise ValueError("unsupported public outcome payload")
+    deferred = values["deferred"]
+    steps = values["steps"]
+    if (
+        not isinstance(deferred, tuple)
+        or not all(isinstance(address, str) for address in deferred)
+        or not isinstance(steps, tuple)
+        or not all(
+            isinstance(step, tuple) and step and all(isinstance(part, str) for part in step)
+            for step in steps
+        )
+        or not isinstance(values["written"], bool)
+    ):
+        raise ValueError("unsupported public outcome payload")
+    assert isinstance(preview, FrozenObject)
+    return FrozenObject(tuple(sorted({**values, **dict(preview.items)}.items())))
 
 
 def _is_digest(value: str) -> bool:

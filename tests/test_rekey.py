@@ -1,0 +1,1108 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James Braid
+"""Tests for following a controller re-key, as Network 11 does to every object id."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+
+import pytest
+
+from ubitofu.enumerator import ControllerObject
+from ubitofu.errors import TofuExecutionError
+from ubitofu.module_index import ModuleIndex, index_effective_module
+from ubitofu.outcomes import decode_receipt, exit_code, render_human, render_json
+from ubitofu.reconcile_model import ControllerRecord, StateDocument
+from ubitofu.rekey import (
+    STALE_ID_SUMMARY,
+    IdMapping,
+    Refusal,
+    RekeyInputs,
+    collect_rekey_inputs,
+    plan_rekey,
+    refused_addresses,
+    rekey_outcome,
+)
+from ubitofu.tofu_json import (
+    PlanDiagnostic,
+    parse_plan_diagnostics,
+    parse_plan_document,
+    parse_provider_schema,
+    parse_state_document,
+)
+from ubitofu.values import freeze_value
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_REKEY = _FIXTURES / "rekey"
+_SCHEMA = parse_provider_schema(
+    json.loads((_FIXTURES / "references" / "schema.json").read_text())
+)
+_POLICY = "unifi_firewall_policy.iot_to_lan"
+_ZONES = "v2/api/site/{site}/firewall/zone"
+OLD = {
+    "zone_iot": "8169ea7e441ef29b358bdefa",
+    "zone_lan": "8169ea7e441ef29b358bdefb",
+    "zone_internal": "8169ea7e441ef29b358bdefc",
+    "net_iot": "6a9d37ad3346f05e9f31f325",
+    "policy": "6a9d37ad3346f05e9f31f3a0",
+    "wlan": "6a9d37ad3346f05e9f31f3b0",
+}
+NEW = {
+    "zone_iot": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+    "zone_lan": "0b8522ae-da64-4fb5-8181-3c328cc045c4",
+    "zone_internal": "0b8522ae-da64-4fb5-8181-3c328cc045c5",
+    "net_iot": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+    "policy": "9e1d2c3b-4a5f-4e6d-8c7b-0a1b2c3d4e5f",
+    "wlan": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a",
+}
+
+
+def _json(name: str) -> object:
+    return json.loads((_REKEY / name).read_text())
+
+
+def _records(rows: object = None) -> tuple[ControllerRecord, ...]:
+    data = _json("records.json") if rows is None else rows
+    assert isinstance(data, list)
+    records = []
+    for resource_type, import_id, raw in data:
+        frozen = freeze_value(raw)
+        assert not isinstance(frozen, tuple | str | int | float | bool) and frozen is not None
+        records.append(ControllerRecord(resource_type, import_id, frozen))
+    return tuple(records)
+
+
+def _objects() -> tuple[ControllerObject, ...]:
+    data = _json("objects.json")
+    assert isinstance(data, list)
+    return tuple(
+        ControllerObject(endpoint, tuple(types), object_id, name, "default")
+        for endpoint, types, object_id, name in data
+    )
+
+
+def _module(tmp_path: Path, source: str = "before.tf") -> ModuleIndex:
+    shutil.copy(_REKEY / source, tmp_path / "main.tf")
+    return index_effective_module(workdir=tmp_path)
+
+
+def _inputs(
+    tmp_path: Path,
+    *,
+    source: str = "before.tf",
+    state: str = "state.json",
+    plan: str = "rehomed.plan.json",
+    refused: tuple[str, ...] = (_POLICY,),
+    records: tuple[ControllerRecord, ...] | None = None,
+) -> RekeyInputs:
+    return RekeyInputs(
+        _module(tmp_path, source),
+        parse_state_document(_json(state)),
+        parse_plan_document(_json(plan)),
+        refused,
+        _records() if records is None else records,
+        _objects(),
+        _SCHEMA,
+        "c" * 64,
+    )
+
+
+def _policy_record(object_id: str, **changes: object) -> list[object]:
+    raw: dict[str, object] = {
+        "_id": object_id,
+        "name": "Block IoT to LAN",
+        "action": "BLOCK",
+        "index": 10000,
+        "source": {"zone_id": NEW["zone_iot"], "matching_target": "ANY"},
+        "destination": {"zone_id": NEW["zone_lan"], "matching_target": "ANY"},
+    }
+    raw.update(changes)
+    return ["unifi_firewall_policy", object_id, raw]
+
+
+def _without_policy_record() -> list[object]:
+    rows = _json("records.json")
+    assert isinstance(rows, list)
+    return [row for row in rows if row[0] != "unifi_firewall_policy"]
+
+
+def test_rehomed_and_refused_objects_migrate_to_the_golden_module(tmp_path: Path) -> None:
+    """Catches the migration missing a mapping source, a rewrite, or any byte of layout."""
+    preview = plan_rekey(_inputs(tmp_path))
+
+    assert preview.mappings == (
+        IdMapping(
+            "data.unifi_firewall_zone.internal",
+            OLD["zone_internal"],
+            NEW["zone_internal"],
+            "data_source",
+        ),
+        IdMapping(_POLICY, OLD["policy"], NEW["policy"], "natural_key"),
+        IdMapping("unifi_firewall_zone.iot", OLD["zone_iot"], NEW["zone_iot"], "drift"),
+        IdMapping("unifi_firewall_zone.lan", OLD["zone_lan"], NEW["zone_lan"], "drift"),
+        IdMapping("unifi_network.iot", OLD["net_iot"], NEW["net_iot"], "drift"),
+        IdMapping("unifi_wlan.iot", OLD["wlan"], NEW["wlan"], "drift"),
+    )
+    assert preview.refusals == (
+        Refusal(_POLICY, "refused", OLD["policy"], "matched", NEW["policy"]),
+    )
+    assert preview.deferred == ()
+    assert not preview.blocked
+    assert preview.candidates == (
+        (PurePosixPath("main.tf"), (_REKEY / "after.tf").read_bytes()),
+    )
+    assert preview.steps == (
+        ("tofu", "state", "rm", _POLICY),
+        ("tofu", "import", _POLICY, NEW["policy"]),
+        ("tofu", "apply", "-refresh-only"),
+        ("tofu", "plan"),
+    )
+    assert preview.migration is not None
+    assert set(preview.migration.rewrites) == {item.rewrite for item in preview.rewrites}
+    assert preview.migration.findings == preview.left
+    assert preview.migration.not_found == ()
+
+
+def test_every_rewrite_and_left_literal_names_its_reason(tmp_path: Path) -> None:
+    """Catches a cycle edge left stale, or a literal kept without saying why."""
+    preview = plan_rekey(_inputs(tmp_path))
+
+    rows = [
+        (
+            item.rewrite.line,
+            item.rewrite.kind,
+            item.rewrite.owner,
+            item.rewrite.attribute_path,
+            item.rewrite.replacement,
+            item.reason,
+        )
+        for item in preview.rewrites
+    ]
+    assert rows == [
+        (5, "import_id", "unifi_firewall_zone.iot", ("id",), NEW["zone_iot"], None),
+        (10, "import_id", "unifi_firewall_zone.lan", ("id",), NEW["zone_lan"], None),
+        (15, "import_id", "unifi_network.iot", ("id",), NEW["net_iot"], None),
+        (20, "import_id", _POLICY, ("id",), NEW["policy"], None),
+        (25, "import_id", "unifi_wlan.iot", ("id",), NEW["wlan"], None),
+        (34, "reference", "unifi_firewall_zone.iot", ("network_ids", 0),
+         "unifi_network.iot.id", None),
+        # The network's zone is the backlink of the zone's networks, so the
+        # cycle breaks there and the id is rewritten in place.
+        (45, "literal", "unifi_network.iot", ("firewall_zone_id",), NEW["zone_iot"],
+         "reference_cycle"),
+        (53, "reference", _POLICY, ("source", "zone_id"), "unifi_firewall_zone.iot.id", None),
+        (58, "reference", _POLICY, ("destination", "zone_id"),
+         "unifi_firewall_zone.lan.id", None),
+        (65, "reference", "unifi_wlan.iot", ("network_id",), "unifi_network.iot.id", None),
+    ]
+    assert [
+        (finding.line, finding.owner, finding.attribute_path, finding.value, finding.reason)
+        for finding in preview.left
+    ] == [
+        (66, "unifi_wlan.iot", ("user_group_id",), "6a9d37ad3346f05e9f31f3c0",
+         "unmapped_object_id"),
+        (70, "locals", ("internal_zone",), OLD["zone_internal"], "outside_resource_or_data"),
+    ]
+
+
+def test_an_address_without_a_block_keeps_a_literal_it_cannot_reference(
+    tmp_path: Path,
+) -> None:
+    """Catches a reference to an address the module does not declare."""
+    source = (_REKEY / "before.tf").read_text().replace(
+        'resource "unifi_wlan" "iot"', 'resource "unifi_wlan" "other"'
+    ).replace("to = unifi_network.iot", "to = unifi_network.gone").replace(
+        'resource "unifi_network" "iot"', 'resource "unifi_network" "gone"'
+    )
+    inputs = _inputs(tmp_path)
+    (tmp_path / "main.tf").write_text(source)
+    inputs = replace(inputs, module=index_effective_module(workdir=tmp_path))
+
+    preview = plan_rekey(inputs)
+
+    reasons = {
+        (item.rewrite.line, item.rewrite.kind): item.reason for item in preview.rewrites
+    }
+    # unifi_network.iot is not declared, so its id is written in place, and
+    # its import block, now for unifi_network.gone, takes the new id too.
+    assert reasons[(15, "import_id")] is None
+    assert reasons[(34, "literal")] == "not_referenceable"
+    assert reasons[(65, "literal")] == "not_referenceable"
+
+
+def test_running_again_after_the_steps_finds_nothing_to_do(tmp_path: Path) -> None:
+    """Catches a migration that keeps finding work once state and HCL agree."""
+    preview = plan_rekey(
+        _inputs(
+            tmp_path,
+            source="after.tf",
+            state="migrated.state.json",
+            plan="migrated.plan.json",
+            refused=(),
+        )
+    )
+
+    assert preview.mappings == ()
+    assert preview.refusals == ()
+    assert preview.candidates == ()
+    assert preview.steps == ()
+    assert not preview.blocked
+    # Only the literal that was never a migrated object is still reported.
+    assert [finding.value for finding in preview.left] == [
+        "6a9d37ad3346f05e9f31f3c0",
+        OLD["zone_internal"],
+    ]
+    # The refreshed state alone vouches for the ids in the import blocks.
+    unenumerated = plan_rekey(
+        replace(
+            _inputs(tmp_path, source="after.tf", state="migrated.state.json",
+                    plan="migrated.plan.json", refused=(), records=()),
+            objects=(),
+        )
+    )
+    assert unenumerated.left == preview.left
+
+
+def test_running_again_before_the_steps_rewrites_nothing_and_repeats_them(
+    tmp_path: Path,
+) -> None:
+    """Catches the written module looking unmigrated while state still lags."""
+    preview = plan_rekey(_inputs(tmp_path, source="after.tf"))
+
+    assert len(preview.mappings) == 6
+    assert preview.candidates == ()
+    assert preview.rewrites == ()
+    assert preview.steps[0] == ("tofu", "state", "rm", _POLICY)
+
+
+def test_two_candidates_for_one_refused_policy_block_without_a_guess(tmp_path: Path) -> None:
+    """Catches matching a refused object to whichever record came first."""
+    rows = [*_without_policy_record(), _policy_record(NEW["policy"]),
+            _policy_record("9e1d2c3b-4a5f-4e6d-8c7b-0a1b2c3d4e60")]
+
+    preview = plan_rekey(_inputs(tmp_path, records=_records(rows)))
+
+    assert preview.refusals == (Refusal(_POLICY, "refused", OLD["policy"], "ambiguous"),)
+    assert _POLICY not in {mapping.address for mapping in preview.mappings}
+    assert preview.blocked
+    assert preview.steps == ()
+    outcome = rekey_outcome(preview, written=False)
+    assert outcome.blocked and exit_code(outcome) == 3
+    assert [(item.reason_code, item.address) for item in outcome.items if item.severity ==
+            "blocking"] == [
+        ("controller_id_change_ambiguous", _POLICY),
+        ("rekey_blocked", None),
+    ]
+
+
+def test_two_refused_objects_sharing_a_key_block_together(tmp_path: Path) -> None:
+    """Catches one record being handed to two addresses."""
+    state = _json("state.json")
+    assert isinstance(state, dict)
+    resources = state["values"]["root_module"]["resources"]
+    [policy] = [row for row in resources if row["address"] == _POLICY]
+    twin = json.loads(json.dumps(policy))
+    twin.update(address="unifi_firewall_policy.twin", name="twin")
+    twin["values"]["id"] = "6a9d37ad3346f05e9f31f3a1"
+    resources.append(twin)
+    inputs = replace(
+        _inputs(tmp_path, refused=(_POLICY, "unifi_firewall_policy.twin")),
+        state=parse_state_document(state),
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert [(item.address, item.status) for item in preview.refusals] == [
+        (_POLICY, "ambiguous"),
+        ("unifi_firewall_policy.twin", "ambiguous"),
+    ]
+    assert preview.blocked
+
+
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [
+        ({"name": "Block IoT to WAN"}, "no_candidate"),
+        ({"index": 10001}, "no_candidate"),
+        ({"source": {"zone_id": NEW["zone_lan"]}}, "no_candidate"),
+        ({"destination": {"zone_id": NEW["zone_iot"]}}, "no_candidate"),
+    ],
+)
+def test_a_policy_matches_only_on_name_zones_and_index_together(
+    tmp_path: Path, change: dict[str, object], status: str
+) -> None:
+    """Catches the weak name-only key pairing a policy with its neighbour."""
+    rows = [*_without_policy_record(), _policy_record(NEW["policy"], **change)]
+
+    preview = plan_rekey(_inputs(tmp_path, records=_records(rows)))
+
+    assert preview.refusals == (Refusal(_POLICY, "refused", OLD["policy"], status),)
+    assert preview.blocked
+
+
+def test_a_refused_policy_between_unknown_zones_cannot_be_keyed(tmp_path: Path) -> None:
+    """Catches a policy key built from a zone id nothing maps."""
+    plan = _json("rehomed.plan.json")
+    assert isinstance(plan, dict)
+    # Without the zone drift, the old zone ids map nowhere and are not live.
+    del plan["resource_drift"]
+    plan["prior_state"] = _json("state.json")
+    plan["resource_changes"] = [
+        {**change, "change": {**change["change"], "before": row["values"],
+                              "after": row["values"]}}
+        for change in plan["resource_changes"]
+        for row in plan["prior_state"]["values"]["root_module"]["resources"]
+        if row["address"] == change["address"]
+    ]
+    inputs = replace(_inputs(tmp_path), plan=parse_plan_document(plan))
+
+    preview = plan_rekey(inputs)
+
+    assert preview.refusals == (
+        Refusal(_POLICY, "refused", OLD["policy"], "unmapped_zone"),
+    )
+    assert preview.blocked
+
+
+def _vanished_policy_plan() -> dict[str, object]:
+    """The migrated site after the controller deleted and recreated the policy.
+
+    The refresh loses the old object, so the drift entry deletes it and the
+    plan creates it again.
+    """
+    plan = _json("migrated.plan.json")
+    assert isinstance(plan, dict)
+    resources = plan["prior_state"]["values"]["root_module"]["resources"]
+    [row] = [item for item in resources if item["address"] == _POLICY]
+    resources.remove(row)
+    [change] = [item for item in plan["resource_changes"] if item["address"] == _POLICY]
+    change["change"].update(actions=["create"], before=None, before_identity=None)
+    plan["resource_drift"] = [
+        {**change, "change": {**change["change"], "actions": ["delete"],
+                              "before": row["values"], "after": None,
+                              "before_identity": {"id": NEW["policy"]},
+                              "after_identity": None}}
+    ]
+    return plan
+
+
+_RECREATED = "9e1d2c3b-4a5f-4e6d-8c7b-0a1b2c3d4e60"
+
+
+def test_a_recreated_policy_between_unchanged_zones_matches_by_their_ids(
+    tmp_path: Path,
+) -> None:
+    """Catches a vanished object never matching when its zones kept their ids."""
+    records = [*_without_policy_record(), _policy_record(_RECREATED)]
+    inputs = replace(
+        _inputs(tmp_path, source="after.tf", state="migrated.state.json", refused=(),
+                records=_records(records)),
+        plan=parse_plan_document(_vanished_policy_plan()),
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert preview.refusals == (
+        Refusal(_POLICY, "vanished", NEW["policy"], "matched", _RECREATED),
+    )
+    assert preview.mappings == (IdMapping(_POLICY, NEW["policy"], _RECREATED, "natural_key"),)
+    assert preview.candidates == (
+        (
+            PurePosixPath("main.tf"),
+            (_REKEY / "after.tf").read_bytes().replace(
+                NEW["policy"].encode(), _RECREATED.encode()
+            ),
+        ),
+    )
+    assert preview.steps[:2] == (
+        ("tofu", "state", "rm", _POLICY),
+        ("tofu", "import", _POLICY, _RECREATED),
+    )
+    assert not preview.blocked
+
+
+def test_a_vanished_object_with_no_replacement_is_left_to_reconcile(tmp_path: Path) -> None:
+    """Catches an ordinary controller deletion blocking the whole migration."""
+    inputs = replace(
+        _inputs(tmp_path, source="after.tf", state="migrated.state.json", refused=(),
+                records=_records(_without_policy_record())),
+        plan=parse_plan_document(_vanished_policy_plan()),
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert preview.refusals == (Refusal(_POLICY, "vanished", NEW["policy"], "no_candidate"),)
+    assert not preview.blocked
+    assert preview.steps == ()
+    outcome = rekey_outcome(preview, written=False)
+    # The import block still names the deleted object, which nothing knows now.
+    assert [(item.reason_code, item.severity) for item in outcome.items] == [
+        ("object_id_left_literal", "warning"),
+        ("object_id_left_literal", "warning"),
+        ("object_id_left_literal", "warning"),
+        ("object_id_vanished", "warning"),
+    ]
+    assert outcome.items[-1].address == _POLICY
+    assert exit_code(outcome) == 0
+
+
+def test_the_receipt_lists_every_mapping_rewrite_literal_and_step(tmp_path: Path) -> None:
+    """Catches the receipt dropping what the operator needs to finish by hand."""
+    preview = plan_rekey(_inputs(tmp_path))
+
+    outcome = rekey_outcome(preview, written=False)
+
+    assert outcome.command == "rekey"
+    assert outcome.changed and not outcome.blocked and exit_code(outcome) == 0
+    assert [
+        (item.reason_code, item.severity, item.address, item.source_path)
+        for item in outcome.items
+    ] == [
+        ("object_id_left_literal", "warning", None, "main.tf"),
+        ("object_id_left_literal", "warning", "unifi_wlan.iot", "main.tf"),
+        ("object_id_matched", "warning", _POLICY, None),
+        ("object_id_rehomed", "info", "data.unifi_firewall_zone.internal", None),
+        ("object_id_rehomed", "info", "unifi_firewall_zone.iot", None),
+        ("object_id_rehomed", "info", "unifi_firewall_zone.lan", None),
+        ("object_id_rehomed", "info", "unifi_network.iot", None),
+        ("object_id_rehomed", "info", "unifi_wlan.iot", None),
+    ]
+    payload = json.loads(render_json(outcome))["outcome"]["payload"]
+    assert payload["changed_paths"] == ["main.tf"]
+    assert payload["candidate_digests"] == [
+        ["main.tf", hashlib.sha256((_REKEY / "after.tf").read_bytes()).hexdigest()]
+    ]
+    assert payload["mappings"][1] == {
+        "address": _POLICY,
+        "old_id": OLD["policy"],
+        "new_id": NEW["policy"],
+        "source": "natural_key",
+    }
+    assert payload["refused"] == [
+        {
+            "address": _POLICY,
+            "origin": "refused",
+            "old_id": OLD["policy"],
+            "status": "matched",
+            "import_id": NEW["policy"],
+        }
+    ]
+    assert payload["rewrites"][6] == {
+        "source_path": "main.tf",
+        "line": 45,
+        "kind": "literal",
+        "owner": "unifi_network.iot",
+        "old_id": OLD["zone_iot"],
+        "replacement": NEW["zone_iot"],
+        "reason": "reference_cycle",
+    }
+    assert payload["literals"][1] == {
+        "source_path": "main.tf",
+        "line": 70,
+        "owner": "locals",
+        "attribute_path": "internal_zone",
+        "value": OLD["zone_internal"],
+        "reason": "outside_resource_or_data",
+    }
+    assert payload["deferred"] == []
+    assert payload["steps"] == [
+        ["tofu", "state", "rm", _POLICY],
+        ["tofu", "import", _POLICY, NEW["policy"]],
+        ["tofu", "apply", "-refresh-only"],
+        ["tofu", "plan"],
+    ]
+    assert payload["written"] is False
+    assert decode_receipt(render_json(outcome)).outcome == outcome
+
+
+def test_the_human_receipt_reads_as_an_operator_checklist(tmp_path: Path) -> None:
+    """Catches the dry run hiding a step or naming it ambiguously."""
+    preview = plan_rekey(_inputs(tmp_path))
+
+    dry = render_human(rekey_outcome(preview, written=False))
+    wet = render_human(rekey_outcome(preview, written=True))
+
+    assert dry.splitlines()[9:] == [
+        "Id mappings:",
+        f"  data.unifi_firewall_zone.internal {OLD['zone_internal']} -> "
+        f"{NEW['zone_internal']} (data_source)",
+        f"  {_POLICY} {OLD['policy']} -> {NEW['policy']} (natural_key)",
+        f"  unifi_firewall_zone.iot {OLD['zone_iot']} -> {NEW['zone_iot']} (drift)",
+        f"  unifi_firewall_zone.lan {OLD['zone_lan']} -> {NEW['zone_lan']} (drift)",
+        f"  unifi_network.iot {OLD['net_iot']} -> {NEW['net_iot']} (drift)",
+        f"  unifi_wlan.iot {OLD['wlan']} -> {NEW['wlan']} (drift)",
+        "Refused or replaced objects:",
+        f"  {_POLICY} {OLD['policy']} matched (refused)",
+        "Rewrites:",
+        f"  main.tf:5 import_id {OLD['zone_iot']} -> {NEW['zone_iot']}",
+        f"  main.tf:10 import_id {OLD['zone_lan']} -> {NEW['zone_lan']}",
+        f"  main.tf:15 import_id {OLD['net_iot']} -> {NEW['net_iot']}",
+        f"  main.tf:20 import_id {OLD['policy']} -> {NEW['policy']}",
+        f"  main.tf:25 import_id {OLD['wlan']} -> {NEW['wlan']}",
+        f"  main.tf:34 reference {OLD['net_iot']} -> unifi_network.iot.id",
+        f"  main.tf:45 literal {OLD['zone_iot']} -> {NEW['zone_iot']} (reference_cycle)",
+        f"  main.tf:53 reference {OLD['zone_iot']} -> unifi_firewall_zone.iot.id",
+        f"  main.tf:58 reference {OLD['zone_lan']} -> unifi_firewall_zone.lan.id",
+        f"  main.tf:65 reference {OLD['net_iot']} -> unifi_network.iot.id",
+        "Left literal:",
+        "  main.tf:66 unifi_wlan.iot user_group_id 6a9d37ad3346f05e9f31f3c0"
+        " (unmapped_object_id)",
+        f"  main.tf:70 locals internal_zone {OLD['zone_internal']} (outside_resource_or_data)",
+        "Run again with --write, then run, in order:",
+        f"  tofu state rm {_POLICY}",
+        f"  tofu import {_POLICY} {NEW['policy']}",
+        "  tofu apply -refresh-only",
+        "  tofu plan",
+        "The last plan must report no changes.",
+        "Changed paths:",
+        "  main.tf",
+    ]
+    assert "Then run, in order:" in wet.splitlines()
+    assert "Run again with --write, then run, in order:" not in wet
+
+
+def test_an_idle_site_reports_no_change(tmp_path: Path) -> None:
+    """Catches an empty migration rendering an empty, itemless receipt."""
+    inputs = _inputs(tmp_path, state="migrated.state.json", plan="migrated.plan.json", refused=())
+    (tmp_path / "main.tf").write_text('resource "unifi_firewall_zone" "lan" {\n  name = "LAN"\n}\n')
+    inputs = replace(inputs, module=index_effective_module(workdir=tmp_path))
+
+    outcome = rekey_outcome(plan_rekey(inputs), written=False)
+
+    assert [item.reason_code for item in outcome.items] == ["no_change"]
+    assert not outcome.changed
+    assert render_human(outcome) == "id migration complete\ninfo no_change: no managed change\n"
+
+
+def _resources(document: object) -> list[dict[str, object]]:
+    assert isinstance(document, dict)
+    root = document["prior_state"] if "prior_state" in document else document
+    return root["values"]["root_module"]["resources"]  # type: ignore[no-any-return]
+
+
+def _row(rows: list[dict[str, object]], address: str) -> dict[str, object]:
+    [row] = [item for item in rows if item["address"] == address]
+    return row
+
+
+def test_one_old_id_moving_two_ways_blocks_every_rewrite(tmp_path: Path) -> None:
+    """Catches two addresses claiming one object and the last one winning."""
+    state = _json("state.json")
+    plan = _json("rehomed.plan.json")
+    assert isinstance(plan, dict)
+    for drift in plan["resource_drift"]:
+        if drift["address"] == "unifi_firewall_zone.lan":
+            drift["change"]["before"]["id"] = OLD["zone_iot"]
+    _row(_resources(state), "unifi_firewall_zone.lan")["values"]["id"] = OLD["zone_iot"]  # type: ignore[index]
+    inputs = replace(
+        _inputs(tmp_path),
+        state=parse_state_document(state),
+        plan=parse_plan_document(plan),
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert preview.invalid and preview.blocked
+    assert preview.candidates == () and preview.rewrites == () and preview.steps == ()
+    outcome = rekey_outcome(preview, written=False)
+    assert ("rekey_blocked", None) in [
+        (item.reason_code, item.address) for item in outcome.items
+    ]
+
+
+def test_a_rewrite_the_id_planner_rejects_blocks_instead_of_failing(tmp_path: Path) -> None:
+    """Catches an unsafe map, such as a new id another import already owns, escaping."""
+    source = (_REKEY / "before.tf").read_text() + (
+        f'\nimport {{\n  to = unifi_firewall_zone.other\n  id = "{NEW["zone_iot"]}"\n}}\n\n'
+        'resource "unifi_firewall_zone" "other" {\n  name = "Other"\n}\n'
+    )
+    inputs = _inputs(tmp_path)
+    (tmp_path / "main.tf").write_text(source)
+
+    preview = plan_rekey(replace(inputs, module=index_effective_module(workdir=tmp_path)))
+
+    assert preview.invalid and preview.blocked and preview.migration is None
+
+
+def test_a_mapped_id_in_json_hcl_blocks_because_json_is_read_only(tmp_path: Path) -> None:
+    """Catches a JSON source keeping a stale id while the receipt reads clean."""
+    inputs = _inputs(tmp_path)
+    (tmp_path / "legacy.tf.json").write_text(
+        json.dumps(
+            {"resource": {"unifi_network": {"legacy": {"firewall_zone_id": OLD["zone_lan"]}}}}
+        )
+    )
+
+    preview = plan_rekey(replace(inputs, module=index_effective_module(workdir=tmp_path)))
+
+    assert preview.blocked and not preview.invalid
+    assert (preview.left[0].reason, preview.left[0].source_path) == (
+        "json_source_read_only",
+        PurePosixPath("legacy.tf.json"),
+    )
+    outcome = rekey_outcome(preview, written=False)
+    assert [
+        (item.reason_code, item.source_path)
+        for item in outcome.items
+        if item.severity == "blocking"
+    ] == [("json_source_read_only", "legacy.tf.json"), ("rekey_blocked", None)]
+    assert outcome.items[0].address == "unifi_network.legacy"
+
+
+def _drop(plan: object, address: str, state: object) -> None:
+    """Leave *address* out of *plan*, as planning around a refusal does."""
+    assert isinstance(plan, dict)
+    plan["resource_changes"] = [
+        change for change in plan["resource_changes"] if change["address"] != address
+    ]
+    plan["resource_drift"] = [
+        change for change in plan["resource_drift"] if change["address"] != address
+    ]
+    rows = _resources(plan)
+    rows[rows.index(_row(rows, address))] = _row(_resources(state), address)
+
+
+def test_objects_planned_around_a_refusal_are_named_as_deferred(tmp_path: Path) -> None:
+    """Catches a dependent of a refused object silently missing its own drift."""
+    plan = _json("rehomed.plan.json")
+    _drop(plan, "unifi_wlan.iot", _json("state.json"))
+
+    preview = plan_rekey(replace(_inputs(tmp_path), plan=parse_plan_document(plan)))
+
+    assert preview.deferred == ("unifi_wlan.iot",)
+    assert "unifi_wlan.iot" not in {mapping.address for mapping in preview.mappings}
+    outcome = rekey_outcome(preview, written=False)
+    assert ("object_id_deferred", "unifi_wlan.iot") in [
+        (item.reason_code, item.address) for item in outcome.items
+    ]
+    assert "Not planned until the refused objects are imported again:\n  unifi_wlan.iot\n" in (
+        render_human(outcome)
+    )
+
+
+@pytest.mark.parametrize("refused", ["unifi_firewall_policy.absent", "unifi_unknown.thing"])
+def test_a_refused_address_without_a_state_id_or_key_cannot_match(
+    tmp_path: Path, refused: str
+) -> None:
+    """Catches keying an object from a value state never held."""
+    preview = plan_rekey(_inputs(tmp_path, refused=(refused, _POLICY)))
+
+    assert Refusal(refused, "refused", None, "incomplete_key") in preview.refusals
+    assert Refusal(_POLICY, "refused", OLD["policy"], "matched", NEW["policy"]) in (
+        preview.refusals
+    )
+    assert preview.blocked
+    outcome = rekey_outcome(preview, written=False)
+    assert ("controller_id_change_ambiguous", refused) in [
+        (item.reason_code, item.address) for item in outcome.items
+    ]
+    assert ("object_id_matched", _POLICY) in [
+        (item.reason_code, item.address) for item in outcome.items
+    ]
+
+
+def test_a_refused_type_without_a_natural_key_cannot_match(tmp_path: Path) -> None:
+    """Catches a type the manifest cannot name being matched on nothing."""
+    state = _json("state.json")
+    _resources(state).append(
+        {
+            "address": "unifi_unknown.thing",
+            "mode": "managed",
+            "type": "unifi_unknown",
+            "name": "thing",
+            "provider_name": "registry.terraform.io/jamesbraid/unifi",
+            "schema_version": 0,
+            "values": {"id": "6a9d37ad3346f05e9f31f3e0", "name": "thing"},
+            "sensitive_values": {},
+        }
+    )
+    plan = _json("rehomed.plan.json")
+    _drop(plan, "unifi_firewall_zone.lan", state)
+    inputs = replace(
+        _inputs(tmp_path, refused=("unifi_unknown.thing", "unifi_firewall_zone.lan")),
+        state=parse_state_document(state),
+        plan=parse_plan_document(plan),
+    )
+
+    preview = plan_rekey(inputs)
+
+    # The unkeyed object does not stop the zone refused after it.
+    assert preview.refusals == (
+        Refusal("unifi_firewall_zone.lan", "refused", OLD["zone_lan"], "matched",
+                NEW["zone_lan"]),
+        Refusal("unifi_unknown.thing", "refused", "6a9d37ad3346f05e9f31f3e0", "incomplete_key"),
+    )
+
+
+def test_a_refused_object_whose_state_key_is_empty_cannot_match(tmp_path: Path) -> None:
+    """Catches an empty name pairing with a record whose name is also empty."""
+    state = _json("state.json")
+    _row(_resources(state), _POLICY)["values"]["name"] = ""  # type: ignore[index]
+    rows = [*_without_policy_record(), _policy_record(NEW["policy"], name="")]
+    inputs = replace(_inputs(tmp_path, records=_records(rows)), state=parse_state_document(state))
+
+    preview = plan_rekey(inputs)
+
+    assert preview.refusals == (Refusal(_POLICY, "refused", OLD["policy"], "incomplete_key"),)
+
+
+def test_only_unclaimed_object_records_with_a_whole_key_are_candidates(
+    tmp_path: Path,
+) -> None:
+    """Catches a refused object matching a record another address already holds."""
+    state = _json("state.json")
+    _resources(state).append(
+        {
+            "address": "unifi_firewall_zone.spare",
+            "mode": "managed",
+            "type": "unifi_firewall_zone",
+            "name": "spare",
+            "provider_name": "registry.terraform.io/jamesbraid/unifi",
+            "schema_version": 0,
+            "values": {"id": "8169ea7e441ef29b358bdeff", "name": "IoT", "network_ids": []},
+            "sensitive_values": {},
+        }
+    )
+    rows = [
+        *_json("records.json"),  # type: ignore[misc]
+        # A singleton keyed by site name has no object id, and a record with
+        # no name has no key.
+        ["unifi_firewall_zone", "default", {"name": "IoT"}],
+        ["unifi_firewall_zone", "0b8522ae-da64-4fb5-8181-3c328cc04600", {"name": None}],
+    ]
+    inputs = replace(
+        _inputs(tmp_path, refused=(_POLICY, "unifi_firewall_zone.spare"), records=_records(rows)),
+        state=parse_state_document(state),
+    )
+
+    preview = plan_rekey(inputs)
+
+    # The only IoT zone record is the one unifi_firewall_zone.iot re-homed to.
+    assert Refusal(
+        "unifi_firewall_zone.spare", "refused", "8169ea7e441ef29b358bdeff", "no_candidate"
+    ) in preview.refusals
+
+
+def test_a_matched_zone_maps_the_zone_of_a_refused_policy(tmp_path: Path) -> None:
+    """Catches policies being keyed before the zones they name are matched."""
+    plan = _json("rehomed.plan.json")
+    _drop(plan, "unifi_firewall_zone.lan", _json("state.json"))
+    inputs = replace(
+        _inputs(tmp_path, refused=(_POLICY, "unifi_firewall_zone.lan")),
+        plan=parse_plan_document(plan),
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert [(item.address, item.status) for item in preview.refusals] == [
+        (_POLICY, "matched"),
+        ("unifi_firewall_zone.lan", "matched"),
+    ]
+    assert (
+        IdMapping("unifi_firewall_zone.lan", OLD["zone_lan"], NEW["zone_lan"], "natural_key")
+        in preview.mappings
+    )
+    assert preview.candidates == (
+        (PurePosixPath("main.tf"), (_REKEY / "after.tf").read_bytes()),
+    )
+
+
+def test_only_object_ids_of_rekeyable_types_are_mapped(tmp_path: Path) -> None:
+    """Catches a MAC-keyed type, an unknown type or a non-id value becoming a mapping."""
+    plan = _json("migrated.plan.json")
+    state = _json("migrated.state.json")
+    assert isinstance(plan, dict)
+    extra = [
+        ("unifi_client", "laptop", "02:00:00:00:00:01", "02:00:00:00:00:02"),
+        ("unifi_client", "phone", "6a9d37ad3346f05e9f31f3d3", "6a9d37ad3346f05e9f31f3d4"),
+        ("unifi_unknown", "thing", "6a9d37ad3346f05e9f31f3d0", "6a9d37ad3346f05e9f31f3d1"),
+        ("unifi_network", "named", "lan", "6a9d37ad3346f05e9f31f3d2"),
+        ("unifi_network", "lost", "6a9d37ad3346f05e9f31f3d5", "wan"),
+    ]
+    drift = plan.setdefault("resource_drift", [])
+    for resource_type, name, old_id, new_id in extra:
+        row = {
+            "address": f"{resource_type}.{name}",
+            "mode": "managed",
+            "type": resource_type,
+            "name": name,
+            "provider_name": "registry.terraform.io/jamesbraid/unifi",
+        }
+        stored = {**row, "schema_version": 0, "sensitive_values": {}}
+        _resources(state).append({**stored, "values": {"id": old_id}})
+        _resources(plan).append({**stored, "values": {"id": new_id}})
+        plan["resource_changes"].append(
+            {**row, "change": {"actions": ["no-op"], "before": {"id": new_id},
+                               "after": {"id": new_id}, "after_unknown": {}}}
+        )
+        drift.append(
+            {**row, "change": {"actions": ["update"], "before": {"id": old_id},
+                               "after": {"id": new_id}, "after_unknown": {}}}
+        )
+    inputs = replace(
+        _inputs(tmp_path, source="after.tf", refused=()),
+        state=parse_state_document(state),
+        plan=parse_plan_document(plan),
+    )
+
+    assert plan_rekey(inputs).mappings == ()
+
+
+def _runner(
+    tmp_path: Path,
+    plans: list[tuple[int, tuple[PlanDiagnostic, ...]]],
+    state: object = None,
+) -> tuple[list[tuple[str, object]], SimpleNamespace]:
+    calls: list[tuple[str, object]] = []
+
+    def plan_diagnostics(
+        *, out: Path, exclude: tuple[str, ...] = ()
+    ) -> tuple[int, tuple[PlanDiagnostic, ...]]:
+        calls.append(("plan", exclude))
+        assert not out.exists()
+        out.write_text("partial")
+        return plans.pop(0)
+
+    def show_json(path: Path) -> object:
+        calls.append(("show", path))
+        return _json("rehomed.plan.json")
+
+    return calls, SimpleNamespace(
+        plan_path=tmp_path / "private.tfplan",
+        plan_diagnostics=plan_diagnostics,
+        show_state_json=lambda: _json("state.json") if state is None else state,
+        show_json=show_json,
+        providers_schema=lambda: json.loads(
+            (_FIXTURES / "references" / "schema.json").read_text()
+        ),
+    )
+
+
+_CONTROLLER = object()
+
+
+def _enumerated(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ubitofu.rekey as rekey
+
+    monkeypatch.setattr(
+        rekey,
+        "enumerate_controller",
+        lambda controller, capture_records: SimpleNamespace(
+            records=list(reversed(_records())),
+            objects=list(_objects()),
+            covered_resource_types=["unifi_firewall_zone"],
+        )
+        if capture_records is True and controller is _CONTROLLER
+        else None,
+    )
+
+
+def test_collection_plans_again_around_the_refused_addresses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a refused object stopping the drift of everything else."""
+    _enumerated(monkeypatch)
+    module_dir = tmp_path / "module"
+    module_dir.mkdir()
+    shutil.copy(_REKEY / "before.tf", module_dir / "main.tf")
+    calls, runner = _runner(
+        tmp_path, [(1, (PlanDiagnostic(STALE_ID_SUMMARY, _POLICY),)), (2, ())]
+    )
+
+    inputs = collect_rekey_inputs(controller=_CONTROLLER, runner=runner, workdir=module_dir)  # type: ignore[arg-type]
+
+    assert calls == [("plan", ()), ("plan", (_POLICY,)), ("show", tmp_path / "private.tfplan")]
+    assert inputs.refused == (_POLICY,)
+    assert {item.source_path for item in inputs.module.resources} == {PurePosixPath("main.tf")}
+    assert inputs.records == tuple(
+        sorted(_records(), key=lambda item: (item.resource_type, item.import_id))
+    )
+    assert inputs.objects == _objects()
+    assert inputs.state == parse_state_document(_json("state.json"))
+    assert inputs.plan == parse_plan_document(_json("rehomed.plan.json"))
+    assert inputs.schema == _SCHEMA
+    assert len(inputs.controller_digest) == 64
+    assert plan_rekey(inputs).candidates == (
+        (PurePosixPath("main.tf"), (_REKEY / "after.tf").read_bytes()),
+    )
+
+
+def test_collection_without_a_refusal_plans_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a clean plan being planned twice, or an empty state failing to parse."""
+    _enumerated(monkeypatch)
+    calls, runner = _runner(tmp_path, [(2, ())], state={"format_version": "1.0"})
+
+    inputs = collect_rekey_inputs(controller=_CONTROLLER, runner=runner, workdir=tmp_path)  # type: ignore[arg-type]
+
+    assert [call[0] for call in calls] == ["plan", "show"]
+    assert inputs.refused == ()
+    assert inputs.state == StateDocument(())
+
+
+def test_collection_fails_when_the_second_plan_still_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a plan that fails for another reason being read as complete."""
+    _enumerated(monkeypatch)
+    _, runner = _runner(
+        tmp_path, [(1, (PlanDiagnostic(STALE_ID_SUMMARY, _POLICY),)), (1, ())]
+    )
+
+    with pytest.raises(TofuExecutionError) as caught:
+        collect_rekey_inputs(controller=_CONTROLLER, runner=runner, workdir=tmp_path)  # type: ignore[arg-type]
+    assert (caught.value.command, caught.value.exit_code, caught.value.reason) == (
+        "plan",
+        1,
+        "plan reported errors",
+    )
+
+
+def test_collection_needs_a_runtime_owned_plan_path(tmp_path: Path) -> None:
+    """Catches the plan being written anywhere but the private run directory."""
+    runner = SimpleNamespace(plan_path=None)
+
+    with pytest.raises(ValueError, match="^id migration plan path is not runtime-owned$"):
+        collect_rekey_inputs(controller=_CONTROLLER, runner=runner, workdir=tmp_path)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "diagnostics",
+    [
+        (),
+        (PlanDiagnostic("Invalid reference", "unifi_wlan.iot"),),
+        (PlanDiagnostic(STALE_ID_SUMMARY, None),),
+        (PlanDiagnostic(STALE_ID_SUMMARY, _POLICY), PlanDiagnostic("Provider crashed", None)),
+    ],
+)
+def test_only_stale_id_errors_with_an_address_are_refusals(
+    diagnostics: tuple[PlanDiagnostic, ...],
+) -> None:
+    """Catches an unrelated plan failure being treated as a refused object."""
+    with pytest.raises(TofuExecutionError) as caught:
+        refused_addresses(diagnostics)
+    assert (caught.value.command, caught.value.exit_code, caught.value.reason) == (
+        "plan",
+        1,
+        "plan reported errors",
+    )
+
+
+def test_refused_addresses_are_unique_and_sorted() -> None:
+    """Catches a doubled diagnostic producing a doubled exclusion."""
+    diagnostics = tuple(
+        PlanDiagnostic(STALE_ID_SUMMARY, address)
+        for address in ("unifi_wlan.b", "unifi_firewall_zone.a", "unifi_wlan.b")
+    )
+
+    assert refused_addresses(diagnostics) == ("unifi_firewall_zone.a", "unifi_wlan.b")
+
+
+def test_the_refused_plan_stream_names_the_refused_address() -> None:
+    """Catches the diagnostics reader missing the address the provider names."""
+    diagnostics = parse_plan_diagnostics((_REKEY / "refused.plan.jsonl").read_text())
+
+    assert diagnostics == (PlanDiagnostic(STALE_ID_SUMMARY, _POLICY),)
+    assert refused_addresses(diagnostics) == (_POLICY,)
+
+
+def test_every_refusal_in_one_group_is_matched(tmp_path: Path) -> None:
+    """Catches matching stopping after the first refused object of a kind."""
+    plan = _json("rehomed.plan.json")
+    state = _json("state.json")
+    _drop(plan, "unifi_firewall_zone.lan", state)
+    _drop(plan, "unifi_network.iot", state)
+    inputs = replace(
+        _inputs(tmp_path, refused=("unifi_firewall_zone.lan", "unifi_network.iot")),
+        plan=parse_plan_document(plan),
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert [(item.address, item.status) for item in preview.refusals] == [
+        ("unifi_firewall_zone.lan", "matched"),
+        ("unifi_network.iot", "matched"),
+    ]
+
+
+def test_a_record_an_unchanged_address_holds_is_no_candidate(tmp_path: Path) -> None:
+    """Catches a refused object taking the record another address still manages."""
+    state = _json("migrated.state.json")
+    _resources(state).append(
+        {
+            "address": "unifi_firewall_zone.spare",
+            "mode": "managed",
+            "type": "unifi_firewall_zone",
+            "name": "spare",
+            "provider_name": "registry.terraform.io/jamesbraid/unifi",
+            "schema_version": 0,
+            "values": {"id": "8169ea7e441ef29b358bdeff", "name": "LAN", "network_ids": []},
+            "sensitive_values": {},
+        }
+    )
+    inputs = replace(
+        _inputs(tmp_path, source="after.tf", plan="migrated.plan.json",
+                refused=("unifi_firewall_zone.spare",)),
+        state=parse_state_document(state),
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert preview.refusals == (
+        Refusal("unifi_firewall_zone.spare", "refused", "8169ea7e441ef29b358bdeff",
+                "no_candidate"),
+    )
+
+
+_NETWORK = "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a61"
+_PEER = "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a62"
+
+
+def test_a_composite_import_id_maps_its_last_part_and_imports_whole(tmp_path: Path) -> None:
+    """Catches a WireGuard peer mapped to its network, or imported by half its id."""
+    state = _json("migrated.state.json")
+    _resources(state).append(
+        {
+            "address": "unifi_wireguard_peer.laptop",
+            "mode": "managed",
+            "type": "unifi_wireguard_peer",
+            "name": "laptop",
+            "provider_name": "registry.terraform.io/jamesbraid/unifi",
+            "schema_version": 0,
+            "values": {"id": "6a9d37ad3346f05e9f31f3f0", "name": "laptop",
+                       "network_id": "6a9d37ad3346f05e9f31f3f1"},
+            "sensitive_values": {},
+        }
+    )
+    peer = ["unifi_wireguard_peer", f"{_NETWORK}:{_PEER}",
+            {"_id": _PEER, "name": "laptop", "network_id": _NETWORK}]
+    # The wlan's user group shares nothing with the peer but its id format;
+    # a part of any composite import id is a live id.
+    group = ["unifi_wireguard_peer", f"6a9d37ad3346f05e9f31f3c0:{_PEER}",
+             {"_id": _PEER, "name": None}]
+    inputs = replace(
+        _inputs(tmp_path, source="after.tf", plan="migrated.plan.json",
+                refused=("unifi_wireguard_peer.laptop",),
+                records=_records([*_json("records.json"), peer, group])),  # type: ignore[misc]
+        state=parse_state_document(state),
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert preview.refusals == (
+        Refusal("unifi_wireguard_peer.laptop", "refused", "6a9d37ad3346f05e9f31f3f0",
+                "matched", f"{_NETWORK}:{_PEER}"),
+    )
+    assert preview.mappings == (
+        IdMapping("unifi_wireguard_peer.laptop", "6a9d37ad3346f05e9f31f3f0", _PEER,
+                  "natural_key"),
+    )
+    assert preview.steps[1] == ("tofu", "import", "unifi_wireguard_peer.laptop",
+                                f"{_NETWORK}:{_PEER}")
+    assert "6a9d37ad3346f05e9f31f3c0" not in {finding.value for finding in preview.left}

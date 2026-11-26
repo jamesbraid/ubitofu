@@ -275,6 +275,11 @@ def test_command_profiles_accept_only_their_declared_schema() -> None:
             (("controller", "a" * 64), ("provider_schema", "b" * 64)),
             None,
         ),
+        "rekey": (
+            "id migration complete",
+            (("active_source", "a" * 64), ("controller", "b" * 64)),
+            _rekey_payload(),
+        ),
         "health_snapshot": (
             "health snapshot complete",
             (("controller", "a" * 64),),
@@ -527,6 +532,21 @@ def _preview_payload() -> dict[str, object]:
         "changed_paths": ["main.tf"],
         "candidate_digests": [["main.tf", "a" * 64]],
     }
+
+
+def _rekey_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        **_preview_payload(),
+        "mappings": [],
+        "refused": [],
+        "rewrites": [],
+        "literals": [],
+        "deferred": [],
+        "steps": [],
+        "written": False,
+    }
+    payload.update(overrides)
+    return payload
 
 
 def _health_payload() -> dict[str, object]:
@@ -1126,3 +1146,113 @@ def test_emit_output_reports_directory_fsync_failure_after_replace(
             owner_root=tmp_path,
         )
     assert destination.read_bytes() == outcomes.render_json(_outcome())
+
+
+_MAPPING = {"address": "unifi_wlan.a", "old_id": "a" * 24, "new_id": "b" * 24, "source": "drift"}
+_REFUSED = {
+    "address": "unifi_wlan.a",
+    "origin": "refused",
+    "old_id": None,
+    "status": "ambiguous",
+    "import_id": None,
+}
+_REWRITE = {
+    "source_path": "main.tf",
+    "line": 3,
+    "kind": "literal",
+    "owner": "unifi_wlan.a",
+    "old_id": "a" * 24,
+    "replacement": "b" * 24,
+    "reason": None,
+}
+_LITERAL = {
+    "source_path": "main.tf",
+    "line": None,
+    "owner": "locals",
+    "attribute_path": "zone",
+    "value": "a" * 24,
+    "reason": "outside_resource_or_data",
+}
+
+
+def _rekey_outcome(payload: dict[str, object]):
+    from ubitofu.outcomes import CommandOutcome
+
+    return CommandOutcome(
+        "rekey",
+        False,
+        False,
+        "id migration complete",
+        (),
+        (("active_source", "a" * 64), ("controller", "b" * 64)),
+        freeze_value(payload),
+    )
+
+
+def test_rekey_payload_keeps_every_row_and_sorts_preview_paths() -> None:
+    """Catches a valid migration receipt losing a row or a field."""
+    outcome = _rekey_outcome(
+        _rekey_payload(
+            changed_paths=["z.tf", "a.tf"],
+            candidate_digests=[["z.tf", "c" * 64], ["a.tf", "d" * 64]],
+            mappings=[_MAPPING],
+            refused=[_REFUSED],
+            rewrites=[_REWRITE],
+            literals=[_LITERAL],
+            deferred=["unifi_wlan.b"],
+            steps=[["tofu", "plan"]],
+            written=True,
+        )
+    )
+
+    assert outcome.payload == freeze_value(
+        _rekey_payload(
+            changed_paths=["a.tf", "z.tf"],
+            candidate_digests=[["a.tf", "d" * 64], ["z.tf", "c" * 64]],
+            mappings=[_MAPPING],
+            refused=[_REFUSED],
+            rewrites=[_REWRITE],
+            literals=[_LITERAL],
+            deferred=["unifi_wlan.b"],
+            steps=[["tofu", "plan"]],
+            written=True,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"extra": []},
+        {"mappings": {"address": "unifi_wlan.a"}},
+        {"mappings": [["unifi_wlan.a"]]},
+        {"mappings": [{**_MAPPING, "extra": "x"}]},
+        {"mappings": [{key: value for key, value in _MAPPING.items() if key != "source"}]},
+        {"mappings": [{**_MAPPING, "old_id": None}]},
+        {"refused": [{**_REFUSED, "status": None}]},
+        {"rewrites": [{**_REWRITE, "line": True}]},
+        {"rewrites": [{**_REWRITE, "line": "3"}]},
+        {"rewrites": [{**_REWRITE, "line": None}]},
+        {"literals": [{**_LITERAL, "value": 7}]},
+        {"deferred": "unifi_wlan.a"},
+        {"deferred": [3]},
+        {"steps": "tofu plan"},
+        {"steps": [[]]},
+        {"steps": ["tofu plan"]},
+        {"steps": [["tofu", 1]]},
+        {"written": 1},
+        {"changed_paths": ["notes.txt"], "candidate_digests": [["notes.txt", None]]},
+    ],
+)
+def test_rekey_payload_rejects_every_malformed_shape(overrides: dict[str, object]) -> None:
+    """Catches a receipt field of the wrong shape reaching the public contract."""
+    with pytest.raises(ValueError, match="^unsupported public outcome payload$"):
+        _rekey_outcome(_rekey_payload(**overrides))
+
+
+def test_rekey_payload_requires_every_section() -> None:
+    payload = _rekey_payload()
+    del payload["deferred"]
+
+    with pytest.raises(ValueError, match="^unsupported public outcome payload$"):
+        _rekey_outcome(payload)

@@ -1,0 +1,26 @@
+[
+ [
+  "v2/api/site/{site}/firewall/zone",
+  [
+   "unifi_firewall_zone"
+  ],
+  "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+  "IoT"
+ ],
+ [
+  "v2/api/site/{site}/firewall/zone",
+  [
+   "unifi_firewall_zone"
+  ],
+  "0b8522ae-da64-4fb5-8181-3c328cc045c4",
+  "LAN"
+ ],
+ [
+  "v2/api/site/{site}/firewall/zone",
+  [
+   "unifi_firewall_zone"
+  ],
+  "0b8522ae-da64-4fb5-8181-3c328cc045c5",
+  "Internal"
+ ]
+]

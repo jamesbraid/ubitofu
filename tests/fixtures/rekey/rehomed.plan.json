@@ -1,0 +1,467 @@
+{
+ "errored": false,
+ "format_version": "1.2",
+ "prior_state": {
+  "format_version": "1.0",
+  "terraform_version": "1.12.0",
+  "values": {
+   "root_module": {
+    "resources": [
+     {
+      "address": "data.unifi_firewall_zone.internal",
+      "mode": "data",
+      "name": "internal",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "schema_version": 0,
+      "sensitive_values": {},
+      "type": "unifi_firewall_zone",
+      "values": {
+       "id": "0b8522ae-da64-4fb5-8181-3c328cc045c5",
+       "name": "Internal",
+       "network_ids": [],
+       "site": "default",
+       "timeouts": null,
+       "zone_key": "internal"
+      }
+     },
+     {
+      "address": "unifi_firewall_policy.iot_to_lan",
+      "identity": {
+       "id": "6a9d37ad3346f05e9f31f3a0"
+      },
+      "identity_schema_version": 0,
+      "mode": "managed",
+      "name": "iot_to_lan",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "schema_version": 0,
+      "sensitive_values": {},
+      "type": "unifi_firewall_policy",
+      "values": {
+       "action": "BLOCK",
+       "destination": {
+        "matching_target": "ANY",
+        "zone_id": "8169ea7e441ef29b358bdefb"
+       },
+       "enabled": true,
+       "id": "6a9d37ad3346f05e9f31f3a0",
+       "index": 10000,
+       "name": "Block IoT to LAN",
+       "site": "default",
+       "source": {
+        "matching_target": "ANY",
+        "zone_id": "8169ea7e441ef29b358bdefa"
+       },
+       "timeouts": null
+      }
+     },
+     {
+      "address": "unifi_firewall_zone.iot",
+      "identity": {
+       "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3"
+      },
+      "identity_schema_version": 0,
+      "mode": "managed",
+      "name": "iot",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "schema_version": 0,
+      "sensitive_values": {},
+      "type": "unifi_firewall_zone",
+      "values": {
+       "default_zone": false,
+       "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+       "name": "IoT",
+       "network_ids": [
+        "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60"
+       ],
+       "site": "default",
+       "timeouts": null,
+       "zone_key": ""
+      }
+     },
+     {
+      "address": "unifi_firewall_zone.lan",
+      "identity": {
+       "id": "0b8522ae-da64-4fb5-8181-3c328cc045c4"
+      },
+      "identity_schema_version": 0,
+      "mode": "managed",
+      "name": "lan",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "schema_version": 0,
+      "sensitive_values": {},
+      "type": "unifi_firewall_zone",
+      "values": {
+       "default_zone": false,
+       "id": "0b8522ae-da64-4fb5-8181-3c328cc045c4",
+       "name": "LAN",
+       "network_ids": [],
+       "site": "default",
+       "timeouts": null,
+       "zone_key": ""
+      }
+     },
+     {
+      "address": "unifi_network.iot",
+      "identity": {
+       "id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60"
+      },
+      "identity_schema_version": 0,
+      "mode": "managed",
+      "name": "iot",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "schema_version": 0,
+      "sensitive_values": {},
+      "type": "unifi_network",
+      "values": {
+       "firewall_zone_id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+       "id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+       "name": "IoT",
+       "purpose": "corporate",
+       "site": "default",
+       "timeouts": null
+      }
+     },
+     {
+      "address": "unifi_wlan.iot",
+      "identity": {
+       "id": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a"
+      },
+      "identity_schema_version": 0,
+      "mode": "managed",
+      "name": "iot",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "schema_version": 0,
+      "sensitive_values": {},
+      "type": "unifi_wlan",
+      "values": {
+       "id": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a",
+       "name": "IoT",
+       "network_id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+       "site": "default",
+       "timeouts": null,
+       "user_group_id": "6a9d37ad3346f05e9f31f3c0"
+      }
+     }
+    ]
+   }
+  }
+ },
+ "resource_changes": [
+  {
+   "address": "unifi_firewall_zone.iot",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "after": {
+     "default_zone": false,
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+     "name": "IoT",
+     "network_ids": [
+      "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60"
+     ],
+     "site": "default",
+     "timeouts": null,
+     "zone_key": ""
+    },
+    "after_identity": {
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3"
+    },
+    "after_sensitive": {},
+    "after_unknown": {},
+    "before": {
+     "default_zone": false,
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+     "name": "IoT",
+     "network_ids": [
+      "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60"
+     ],
+     "site": "default",
+     "timeouts": null,
+     "zone_key": ""
+    },
+    "before_identity": {
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3"
+    },
+    "before_sensitive": {}
+   },
+   "mode": "managed",
+   "name": "iot",
+   "provider_name": "registry.terraform.io/jamesbraid/unifi",
+   "type": "unifi_firewall_zone"
+  },
+  {
+   "address": "unifi_firewall_zone.lan",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "after": {
+     "default_zone": false,
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c4",
+     "name": "LAN",
+     "network_ids": [],
+     "site": "default",
+     "timeouts": null,
+     "zone_key": ""
+    },
+    "after_identity": {
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c4"
+    },
+    "after_sensitive": {},
+    "after_unknown": {},
+    "before": {
+     "default_zone": false,
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c4",
+     "name": "LAN",
+     "network_ids": [],
+     "site": "default",
+     "timeouts": null,
+     "zone_key": ""
+    },
+    "before_identity": {
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c4"
+    },
+    "before_sensitive": {}
+   },
+   "mode": "managed",
+   "name": "lan",
+   "provider_name": "registry.terraform.io/jamesbraid/unifi",
+   "type": "unifi_firewall_zone"
+  },
+  {
+   "address": "unifi_network.iot",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "after": {
+     "firewall_zone_id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+     "id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+     "name": "IoT",
+     "purpose": "corporate",
+     "site": "default",
+     "timeouts": null
+    },
+    "after_identity": {
+     "id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60"
+    },
+    "after_sensitive": {},
+    "after_unknown": {},
+    "before": {
+     "firewall_zone_id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+     "id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+     "name": "IoT",
+     "purpose": "corporate",
+     "site": "default",
+     "timeouts": null
+    },
+    "before_identity": {
+     "id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60"
+    },
+    "before_sensitive": {}
+   },
+   "mode": "managed",
+   "name": "iot",
+   "provider_name": "registry.terraform.io/jamesbraid/unifi",
+   "type": "unifi_network"
+  },
+  {
+   "address": "unifi_wlan.iot",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "after": {
+     "id": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a",
+     "name": "IoT",
+     "network_id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+     "site": "default",
+     "timeouts": null,
+     "user_group_id": "6a9d37ad3346f05e9f31f3c0"
+    },
+    "after_identity": {
+     "id": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a"
+    },
+    "after_sensitive": {},
+    "after_unknown": {},
+    "before": {
+     "id": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a",
+     "name": "IoT",
+     "network_id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+     "site": "default",
+     "timeouts": null,
+     "user_group_id": "6a9d37ad3346f05e9f31f3c0"
+    },
+    "before_identity": {
+     "id": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a"
+    },
+    "before_sensitive": {}
+   },
+   "mode": "managed",
+   "name": "iot",
+   "provider_name": "registry.terraform.io/jamesbraid/unifi",
+   "type": "unifi_wlan"
+  }
+ ],
+ "resource_drift": [
+  {
+   "address": "unifi_firewall_zone.iot",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "after": {
+     "default_zone": false,
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+     "name": "IoT",
+     "network_ids": [
+      "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60"
+     ],
+     "site": "default",
+     "timeouts": null,
+     "zone_key": ""
+    },
+    "after_identity": {
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3"
+    },
+    "after_sensitive": {},
+    "after_unknown": {},
+    "before": {
+     "default_zone": false,
+     "id": "8169ea7e441ef29b358bdefa",
+     "name": "IoT",
+     "network_ids": [
+      "6a9d37ad3346f05e9f31f325"
+     ],
+     "site": "default",
+     "timeouts": null,
+     "zone_key": ""
+    },
+    "before_identity": {
+     "id": "8169ea7e441ef29b358bdefa"
+    },
+    "before_sensitive": {}
+   },
+   "mode": "managed",
+   "name": "iot",
+   "provider_name": "registry.terraform.io/jamesbraid/unifi",
+   "type": "unifi_firewall_zone"
+  },
+  {
+   "address": "unifi_firewall_zone.lan",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "after": {
+     "default_zone": false,
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c4",
+     "name": "LAN",
+     "network_ids": [],
+     "site": "default",
+     "timeouts": null,
+     "zone_key": ""
+    },
+    "after_identity": {
+     "id": "0b8522ae-da64-4fb5-8181-3c328cc045c4"
+    },
+    "after_sensitive": {},
+    "after_unknown": {},
+    "before": {
+     "default_zone": false,
+     "id": "8169ea7e441ef29b358bdefb",
+     "name": "LAN",
+     "network_ids": [],
+     "site": "default",
+     "timeouts": null,
+     "zone_key": ""
+    },
+    "before_identity": {
+     "id": "8169ea7e441ef29b358bdefb"
+    },
+    "before_sensitive": {}
+   },
+   "mode": "managed",
+   "name": "lan",
+   "provider_name": "registry.terraform.io/jamesbraid/unifi",
+   "type": "unifi_firewall_zone"
+  },
+  {
+   "address": "unifi_network.iot",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "after": {
+     "firewall_zone_id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+     "id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+     "name": "IoT",
+     "purpose": "corporate",
+     "site": "default",
+     "timeouts": null
+    },
+    "after_identity": {
+     "id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60"
+    },
+    "after_sensitive": {},
+    "after_unknown": {},
+    "before": {
+     "firewall_zone_id": "8169ea7e441ef29b358bdefa",
+     "id": "6a9d37ad3346f05e9f31f325",
+     "name": "IoT",
+     "purpose": "corporate",
+     "site": "default",
+     "timeouts": null
+    },
+    "before_identity": {
+     "id": "6a9d37ad3346f05e9f31f325"
+    },
+    "before_sensitive": {}
+   },
+   "mode": "managed",
+   "name": "iot",
+   "provider_name": "registry.terraform.io/jamesbraid/unifi",
+   "type": "unifi_network"
+  },
+  {
+   "address": "unifi_wlan.iot",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "after": {
+     "id": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a",
+     "name": "IoT",
+     "network_id": "5c2f0e1a-7b3d-4e8f-9a6b-1d2c3e4f5a60",
+     "site": "default",
+     "timeouts": null,
+     "user_group_id": "6a9d37ad3346f05e9f31f3c0"
+    },
+    "after_identity": {
+     "id": "7d6c5b4a-3e2f-4d1c-9b8a-7f6e5d4c3b2a"
+    },
+    "after_sensitive": {},
+    "after_unknown": {},
+    "before": {
+     "id": "6a9d37ad3346f05e9f31f3b0",
+     "name": "IoT",
+     "network_id": "6a9d37ad3346f05e9f31f325",
+     "site": "default",
+     "timeouts": null,
+     "user_group_id": "6a9d37ad3346f05e9f31f3c0"
+    },
+    "before_identity": {
+     "id": "6a9d37ad3346f05e9f31f3b0"
+    },
+    "before_sensitive": {}
+   },
+   "mode": "managed",
+   "name": "iot",
+   "provider_name": "registry.terraform.io/jamesbraid/unifi",
+   "type": "unifi_wlan"
+  }
+ ],
+ "terraform_version": "1.12.0",
+ "timestamp": "2026-01-01T00:00:00Z"
+}

@@ -43,6 +43,23 @@ def _outcome(command: str, *, blocked: bool = False) -> CommandOutcome:
             ),
             freeze_value({"changed_paths": [], "candidate_digests": []}),
         ),
+        "rekey": (
+            "id migration complete",
+            (("active_source", "a" * 64), ("controller", "b" * 64)),
+            freeze_value(
+                {
+                    "changed_paths": [],
+                    "candidate_digests": [],
+                    "mappings": [],
+                    "refused": [],
+                    "rewrites": [],
+                    "literals": [],
+                    "deferred": [],
+                    "steps": [],
+                    "written": False,
+                }
+            ),
+        ),
         "check": (
             "saved plan check complete",
             (
@@ -82,6 +99,8 @@ def test_parser_exposes_exact_public_command_tree():
         ["generate", "--config", "c.toml"],
         ["reconcile", "--config", "c.toml"],
         ["reconcile", "--dry-run", "--config", "c.toml"],
+        ["rekey", "--config", "c.toml"],
+        ["rekey", "--write", "--config", "c.toml"],
         ["check", "--plan", "saved.tfplan", "--config", "c.toml"],
         ["inspect", "--config", "c.toml"],
         ["health", "snapshot", "--config", "c.toml"],
@@ -95,6 +114,10 @@ def test_parser_exposes_exact_public_command_tree():
             parser.parse_args([removed, "--config", "c.toml"])
     with pytest.raises(SystemExit):
         parser.parse_args(["reconcile", "--check", "--config", "c.toml"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["rekey", "--dry-run", "--config", "c.toml"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["reconcile", "--write", "--config", "c.toml"])
 
 
 def test_common_output_options_are_consistent():
@@ -102,6 +125,7 @@ def test_common_output_options_are_consistent():
     for argv in (
         ["generate"],
         ["reconcile", "--dry-run"],
+        ["rekey", "--write"],
         ["check", "--plan", "p"],
         ["inspect"],
         ["health", "snapshot"],
@@ -131,6 +155,8 @@ def test_parser_rejects_legacy_override_and_mode_flags(legacy):
         (["generate"], "run_generate", "generate", {}),
         (["reconcile"], "run_reconcile", "reconcile", {"dry_run": False}),
         (["reconcile", "--dry-run"], "run_reconcile", "reconcile", {"dry_run": True}),
+        (["rekey"], "run_rekey", "rekey", {"write": False}),
+        (["rekey", "--write"], "run_rekey", "rekey", {"write": True}),
         (
             ["check", "--plan", "saved.tfplan"],
             "run_check",
@@ -162,6 +188,7 @@ def test_main_dispatches_each_command_once(
 
     assert rc == 0
     assert len(calls) == 1
+    assert calls[0]["cfg"].workdir == str(tmp_path)
     for key, value in expected.items():
         assert calls[0][key] == value
     assert capsys.readouterr().out
@@ -349,6 +376,7 @@ def test_reporting_failure_maps_to_operational_exit(monkeypatch, tmp_path, capsy
     [
         (["reconcile", "--dry-run"], "main.tf"),
         (["reconcile"], "nested/main.tofu"),
+        (["rekey", "--write"], "imports.tf"),
         (["generate"], "generated.tf.json"),
         (["generate"], "COVERAGE.md"),
         (["inspect"], "ubitofu-imports.tf"),

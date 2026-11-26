@@ -523,3 +523,133 @@ def test_health_baseline_reader_rejects_unsafe_or_unbounded_files(
 
     with pytest.raises(UbitofuError):
         pipeline.run_health_compare(cfg=_cfg(tmp_path), before_path=before)
+
+
+_REKEY_FIXTURES = Path(__file__).parent / "fixtures" / "rekey"
+
+
+def _rekey_inputs(monkeypatch, tmp_path: Path, *, refused=("unifi_firewall_policy.iot_to_lan",)):
+    """Run the id migration against the fixture site instead of a controller."""
+    import json
+
+    from ubitofu.enumerator import ControllerObject
+    from ubitofu.module_index import index_effective_module
+    from ubitofu.reconcile_model import ControllerRecord
+    from ubitofu.rekey import RekeyInputs
+    from ubitofu.tofu_json import parse_plan_document, parse_provider_schema, parse_state_document
+
+    def load(name):
+        return json.loads((_REKEY_FIXTURES / name).read_text())
+
+    (tmp_path / "main.tf").write_bytes((_REKEY_FIXTURES / "before.tf").read_bytes())
+    controller = _Controller()
+    collected = []
+
+    def collect(*, controller, runner, workdir):
+        assert runner.workdir == workdir
+        collected.append((controller, runner.plan_path, workdir))
+        return RekeyInputs(
+            index_effective_module(workdir=workdir),
+            parse_state_document(load("state.json")),
+            parse_plan_document(load("rehomed.plan.json")),
+            refused,
+            tuple(
+                ControllerRecord(kind, import_id, freeze_value(raw))
+                for kind, import_id, raw in load("records.json")
+            ),
+            tuple(
+                ControllerObject(endpoint, tuple(kinds), object_id, name, "default")
+                for endpoint, kinds, object_id, name in load("objects.json")
+            ),
+            parse_provider_schema(
+                json.loads((Path(__file__).parent / "fixtures" / "references" /
+                            "schema.json").read_text())
+            ),
+            "c" * 64,
+        )
+
+    def from_config(cfg):
+        assert cfg.workdir == str(tmp_path)
+        return controller
+
+    monkeypatch.setattr(pipeline, "controller_from_config", from_config)
+    monkeypatch.setattr(pipeline, "collect_rekey_inputs", collect)
+    return controller, collected
+
+
+def test_rekey_dry_run_writes_nothing(monkeypatch, tmp_path):
+    """Catches the read-only default touching committed HCL."""
+    controller, collected = _rekey_inputs(monkeypatch, tmp_path)
+    before = sorted((path.name, path.read_bytes()) for path in tmp_path.glob("*.tf"))
+
+    outcome = pipeline.run_rekey(cfg=_cfg(tmp_path), write=False)
+
+    assert sorted((path.name, path.read_bytes()) for path in tmp_path.glob("*.tf")) == before
+    assert outcome.changed and not outcome.blocked
+    assert dict(outcome.payload.items)["written"] is False
+    assert controller.closed is True
+    [(seen, plan_path, workdir)] = collected
+    assert seen is controller and workdir == tmp_path.resolve()
+    assert plan_path is not None
+    assert plan_path.parent.parent == tmp_path.resolve() / ".ubitofu" / "tmp"
+
+
+def test_rekey_write_installs_the_golden_module_once(monkeypatch, tmp_path):
+    """Catches --write committing anything but the previewed rewrite."""
+    _rekey_inputs(monkeypatch, tmp_path)
+
+    outcome = pipeline.run_rekey(cfg=_cfg(tmp_path), write=True)
+
+    assert (tmp_path / "main.tf").read_bytes() == (_REKEY_FIXTURES / "after.tf").read_bytes()
+    assert dict(outcome.payload.items)["written"] is True
+    # The same facts against the written module have nothing left to rewrite.
+    again = pipeline.run_rekey(cfg=_cfg(tmp_path), write=True)
+    assert not again.changed
+    assert dict(again.payload.items)["written"] is False
+    assert (tmp_path / "main.tf").read_bytes() == (_REKEY_FIXTURES / "after.tf").read_bytes()
+
+
+def test_rekey_write_commits_nothing_when_blocked(monkeypatch, tmp_path):
+    """Catches a blocked migration still rewriting HCL."""
+    _rekey_inputs(monkeypatch, tmp_path, refused=("unifi_firewall_policy.absent",))
+
+    outcome = pipeline.run_rekey(cfg=_cfg(tmp_path), write=True)
+
+    assert outcome.blocked
+    assert dict(outcome.payload.items)["written"] is False
+    assert (tmp_path / "main.tf").read_bytes() == (_REKEY_FIXTURES / "before.tf").read_bytes()
+
+
+def test_rekey_write_commits_nothing_when_the_receipt_cannot_render(monkeypatch, tmp_path):
+    """Catches HCL changing while the only record of the change is lost."""
+    _rekey_inputs(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        pipeline, "render_json", lambda outcome: (_ for _ in ()).throw(ValueError("too large"))
+    )
+
+    with pytest.raises(ValueError, match="too large"):
+        pipeline.run_rekey(cfg=_cfg(tmp_path), write=True)
+
+    assert (tmp_path / "main.tf").read_bytes() == (_REKEY_FIXTURES / "before.tf").read_bytes()
+
+
+def test_rekey_dry_run_refuses_residue_and_write_recovers_it(monkeypatch, tmp_path):
+    """Catches the read-only mode running recovery, which writes HCL."""
+    sessions = []
+
+    @contextmanager
+    def fake_session(workdir, **kwargs):
+        sessions.append(kwargs)
+        yield SimpleNamespace(workdir=workdir, plan_path=workdir / "private.tfplan")
+
+    monkeypatch.setattr(pipeline, "runtime_session", fake_session)
+    monkeypatch.setattr(pipeline, "controller_from_config", lambda cfg: _Controller())
+    monkeypatch.setattr(
+        pipeline, "collect_rekey_inputs", lambda **kwargs: (_ for _ in ()).throw(UbitofuError())
+    )
+
+    for write in (False, True):
+        with pytest.raises(UbitofuError):
+            pipeline.run_rekey(cfg=_cfg(tmp_path), write=write)
+
+    assert sessions == [{"recovery": "block"}, {"recovery": "recover"}]

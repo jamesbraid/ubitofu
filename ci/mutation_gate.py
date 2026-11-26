@@ -80,6 +80,7 @@ MODULES = (
     "src/ubitofu/reconcile_renderer.py",
     "src/ubitofu/reconcile_snapshot.py",
     "src/ubitofu/references.py",
+    "src/ubitofu/rekey.py",
     "src/ubitofu/runtime.py",
     "src/ubitofu/secrets.py",
     "src/ubitofu/tofu_json.py",

@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Generate and reconcile OpenTofu HCL from a live UniFi controller.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("generate", "reconcile", "check", "inspect"):
+    for name in ("generate", "reconcile", "rekey", "check", "inspect"):
         command = commands.add_parser(
             name,
             epilog=_EXIT_EPILOG,
@@ -52,6 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
         _common(command)
         if name == "reconcile":
             command.add_argument("--dry-run", action="store_true")
+        if name == "rekey":
+            command.add_argument("--write", action="store_true")
         if name == "check":
             command.add_argument("--plan", required=True, type=Path)
 
@@ -125,6 +127,8 @@ def _dispatch(args: argparse.Namespace, cfg: Config) -> CommandOutcome:
         return pipeline.run_generate(cfg=cfg)
     if args.command == "reconcile":
         return pipeline.run_reconcile(cfg=cfg, dry_run=args.dry_run)
+    if args.command == "rekey":
+        return pipeline.run_rekey(cfg=cfg, write=args.write)
     if args.command == "check":
         return pipeline.run_check(cfg=cfg, plan_path=args.plan)
     if args.command == "inspect":
