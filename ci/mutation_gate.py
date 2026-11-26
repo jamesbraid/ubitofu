@@ -67,6 +67,7 @@ MODULES = (
     "src/ubitofu/hcl_patches.py",
     "src/ubitofu/hcl_writer.py",
     "src/ubitofu/health.py",
+    "src/ubitofu/id_migration.py",
     "src/ubitofu/import_emitter.py",
     "src/ubitofu/inspect.py",
     "src/ubitofu/manifest.py",
