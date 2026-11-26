@@ -95,17 +95,36 @@ def _plan_document(
     address = f"{resource_type}.{name}"
     if module_address is not None:
         address = f"{module_address}.{address}"
+    # OpenTofu refreshes before it plans: prior_state holds the plan-time
+    # read, and the previous run survives only as the drift entry's before.
     prior_resources = []
-    if base is not None:
+    drift = []
+    if base is not None and plan_live is not None:
         prior_resources.append(
             _resource_row(
                 address=address,
                 resource_type=resource_type,
                 name=name,
-                values=base,
+                values=plan_live,
                 module_address=module_address,
             )
         )
+    if base is not None and base != plan_live:
+        drifted = _resource_row(
+            address=address,
+            resource_type=resource_type,
+            name=name,
+            values={},
+            module_address=module_address,
+        )
+        drifted.pop("values")
+        drifted["change"] = {
+            "actions": ["update"] if plan_live is not None else ["delete"],
+            "before": base,
+            "after": plan_live,
+            "after_unknown": {},
+        }
+        drift.append(drifted)
     change = _resource_row(
         address=address,
         resource_type=resource_type,
@@ -128,6 +147,7 @@ def _plan_document(
             "values": {"root_module": {"resources": prior_resources}},
         },
         "resource_changes": [change],
+        "resource_drift": drift,
     }
 
 

@@ -1,0 +1,242 @@
+{
+  "configuration": {
+    "provider_config": {
+      "unifi": {
+        "expressions": {
+          "allow_insecure": {
+            "constant_value": true
+          },
+          "api_url": {
+            "constant_value": "https://controller.example.test:8443"
+          },
+          "password": {
+            "constant_value": "REDACTED"
+          },
+          "site": {
+            "constant_value": "example"
+          },
+          "username": {
+            "constant_value": "admin"
+          }
+        },
+        "full_name": "registry.terraform.io/jamesbraid/unifi",
+        "name": "unifi",
+        "version_constraint": "0.101.2"
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "unifi_firewall_group.lab",
+          "expressions": {
+            "members": {
+              "constant_value": [
+                "10.0.0.10",
+                "10.0.0.11"
+              ]
+            },
+            "name": {
+              "constant_value": "lab-clients"
+            },
+            "type": {
+              "constant_value": "address-group"
+            }
+          },
+          "mode": "managed",
+          "name": "lab",
+          "provider_config_key": "unifi",
+          "schema_version": 0,
+          "type": "unifi_firewall_group"
+        }
+      ]
+    }
+  },
+  "errored": false,
+  "format_version": "1.2",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "unifi_firewall_group.lab",
+          "identity": {
+            "id": "6b08807167e846de0ac63c3c"
+          },
+          "identity_schema_version": 0,
+          "mode": "managed",
+          "name": "lab",
+          "provider_name": "registry.terraform.io/jamesbraid/unifi",
+          "schema_version": 0,
+          "sensitive_values": {
+            "members": [
+              false,
+              false
+            ]
+          },
+          "type": "unifi_firewall_group",
+          "values": {
+            "id": "6b08807167e846de0ac63c3c",
+            "members": [
+              "10.0.0.10",
+              "10.0.0.11"
+            ],
+            "name": "lab-clients",
+            "site": "example",
+            "timeouts": null,
+            "type": "address-group"
+          }
+        }
+      ]
+    }
+  },
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.12.0",
+    "values": {
+      "root_module": {
+        "resources": [
+          {
+            "address": "unifi_firewall_group.lab",
+            "identity": {
+              "id": "6b08807167e846de0ac63c3c"
+            },
+            "identity_schema_version": 0,
+            "mode": "managed",
+            "name": "lab",
+            "provider_name": "registry.terraform.io/jamesbraid/unifi",
+            "schema_version": 0,
+            "sensitive_values": {
+              "members": [
+                false,
+                false
+              ]
+            },
+            "type": "unifi_firewall_group",
+            "values": {
+              "id": "6b08807167e846de0ac63c3c",
+              "members": [
+                "10.0.0.10",
+                "10.0.0.11"
+              ],
+              "name": "lab-servers",
+              "site": "example",
+              "timeouts": null,
+              "type": "address-group"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "unifi_firewall_group.lab",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "id": "6b08807167e846de0ac63c3c",
+          "members": [
+            "10.0.0.10",
+            "10.0.0.11"
+          ],
+          "name": "lab-clients",
+          "site": "example",
+          "timeouts": null,
+          "type": "address-group"
+        },
+        "after_identity": {
+          "id": "6b08807167e846de0ac63c3c"
+        },
+        "after_sensitive": {
+          "members": [
+            false,
+            false
+          ]
+        },
+        "after_unknown": {},
+        "before": {
+          "id": "6b08807167e846de0ac63c3c",
+          "members": [
+            "10.0.0.10",
+            "10.0.0.11"
+          ],
+          "name": "lab-servers",
+          "site": "example",
+          "timeouts": null,
+          "type": "address-group"
+        },
+        "before_identity": {
+          "id": "6b08807167e846de0ac63c3c"
+        },
+        "before_sensitive": {
+          "members": [
+            false,
+            false
+          ]
+        }
+      },
+      "mode": "managed",
+      "name": "lab",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "type": "unifi_firewall_group"
+    }
+  ],
+  "resource_drift": [
+    {
+      "address": "unifi_firewall_group.lab",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "id": "6b08807167e846de0ac63c3c",
+          "members": [
+            "10.0.0.10",
+            "10.0.0.11"
+          ],
+          "name": "lab-servers",
+          "site": "example",
+          "timeouts": null,
+          "type": "address-group"
+        },
+        "after_identity": {
+          "id": "6b08807167e846de0ac63c3c"
+        },
+        "after_sensitive": {
+          "members": [
+            false,
+            false
+          ]
+        },
+        "after_unknown": {},
+        "before": {
+          "id": "6b08807167e846de0ac63c3c",
+          "members": [
+            "10.0.0.10",
+            "10.0.0.11"
+          ],
+          "name": "lab-hosts",
+          "site": "example",
+          "timeouts": null,
+          "type": "address-group"
+        },
+        "before_identity": {
+          "id": "6b08807167e846de0ac63c3c"
+        },
+        "before_sensitive": {
+          "members": [
+            false,
+            false
+          ]
+        }
+      },
+      "mode": "managed",
+      "name": "lab",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "type": "unifi_firewall_group"
+    }
+  ],
+  "terraform_version": "1.12.0",
+  "timestamp": "2026-01-01T00:00:00Z"
+}

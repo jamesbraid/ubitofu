@@ -1,0 +1,150 @@
+{
+  "errored": false,
+  "format_version": "1.2",
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.12.0",
+    "values": {
+      "root_module": {
+        "resources": [
+          {
+            "address": "unifi_firewall_zone.internal",
+            "identity": {
+              "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3"
+            },
+            "identity_schema_version": 0,
+            "mode": "managed",
+            "name": "internal",
+            "provider_name": "registry.terraform.io/jamesbraid/unifi",
+            "schema_version": 0,
+            "sensitive_values": {
+              "network_ids": [
+                false
+              ]
+            },
+            "type": "unifi_firewall_zone",
+            "values": {
+              "default_zone": false,
+              "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+              "name": "internal",
+              "network_ids": [
+                "6a9d37ad3346f05e9f31f325"
+              ],
+              "site": "default",
+              "timeouts": null,
+              "zone_key": ""
+            }
+          }
+        ]
+      }
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "unifi_firewall_zone.internal",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "default_zone": false,
+          "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+          "name": "internal",
+          "network_ids": [
+            "6a9d37ad3346f05e9f31f325"
+          ],
+          "site": "default",
+          "timeouts": null,
+          "zone_key": ""
+        },
+        "after_identity": {
+          "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3"
+        },
+        "after_sensitive": {
+          "network_ids": [
+            false
+          ]
+        },
+        "after_unknown": {},
+        "before": {
+          "default_zone": false,
+          "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+          "name": "internal",
+          "network_ids": [
+            "6a9d37ad3346f05e9f31f325"
+          ],
+          "site": "default",
+          "timeouts": null,
+          "zone_key": ""
+        },
+        "before_identity": {
+          "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3"
+        },
+        "before_sensitive": {
+          "network_ids": [
+            false
+          ]
+        }
+      },
+      "mode": "managed",
+      "name": "internal",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "type": "unifi_firewall_zone"
+    }
+  ],
+  "resource_drift": [
+    {
+      "address": "unifi_firewall_zone.internal",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "default_zone": false,
+          "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+          "name": "internal",
+          "network_ids": [
+            "6a9d37ad3346f05e9f31f325"
+          ],
+          "site": "default",
+          "timeouts": null,
+          "zone_key": ""
+        },
+        "after_identity": {
+          "id": "0b8522ae-da64-4fb5-8181-3c328cc045c3"
+        },
+        "after_sensitive": {
+          "network_ids": [
+            false
+          ]
+        },
+        "after_unknown": {},
+        "before": {
+          "default_zone": false,
+          "id": "8169ea7e441ef29b358bdefa",
+          "name": "internal",
+          "network_ids": [
+            "6a9d37ad3346f05e9f31f325"
+          ],
+          "site": "default",
+          "timeouts": null,
+          "zone_key": ""
+        },
+        "before_identity": {
+          "id": "8169ea7e441ef29b358bdefa"
+        },
+        "before_sensitive": {
+          "network_ids": [
+            false
+          ]
+        }
+      },
+      "mode": "managed",
+      "name": "internal",
+      "provider_name": "registry.terraform.io/jamesbraid/unifi",
+      "type": "unifi_firewall_zone"
+    }
+  ],
+  "terraform_version": "1.12.0",
+  "timestamp": "2026-01-01T00:00:00Z"
+}

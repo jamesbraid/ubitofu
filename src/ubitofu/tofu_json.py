@@ -60,25 +60,85 @@ def parse_plan_document(value: object) -> PlanDocument:
     drift = _change_list(document, "resource_drift", required=False)
     if "prior_state" in document:
         prior_raw = _mapping_field(document, "prior_state", kind="plan")
-        prior_state = parse_state_document(prior_raw)
+        refreshed = parse_state_document(prior_raw)
     else:
-        if drift or any(
+        # OpenTofu omits an empty prior_state, which is also what a refresh
+        # leaves when the controller deleted every managed object. Those
+        # deletions are drift entries and only creates can remain to plan.
+        if any(
             change.action is not ActionVector.CREATE
             or change.before is not None
             or change.after is None
             for change in primary
         ):
             raise ExternalDocumentError("plan", "prior_state", "missing field")
-        prior_state = StateDocument(())
-    changes_by_address = {change.address: change for change in drift}
-    changes_by_address.update((change.address, change) for change in primary)
-    live_by_address = {change.address: change.before for change in drift}
-    live_by_address.update((change.address, change.before) for change in primary)
+        refreshed = StateDocument(())
+    changes_by_address = _by_address(primary, "resource_changes")
+    live_by_address: dict[OpenTofuAddress, FrozenObject | None] = dict(refreshed.resources)
+    for change in primary:
+        if change.address not in live_by_address:
+            live_by_address[change.address] = change.before
+        elif change.address.mode == "managed" and change.before != live_by_address[change.address]:
+            # A change plans from the refreshed object. One that starts
+            # anywhere else was not planned from this prior_state.
+            raise ExternalDocumentError("plan", "resource_changes", "invalid document")
+    for address in _by_address(drift, "resource_drift"):
+        live_by_address.setdefault(address, None)  # noqa: E501  # pragma: no mutate — equivalent: None is the default
     return PlanDocument(
         format_version=header.format_version,
-        prior_state=prior_state,
+        previous_run_state=_previous_run_state(refreshed, drift),
+        refreshed_state=refreshed,
         changes=tuple(changes_by_address[key] for key in sorted(changes_by_address)),
         plan_time_live=tuple(sorted(live_by_address.items(), key=lambda item: item[0])),
+    )
+
+
+def _by_address(
+    changes: tuple[ResourceChange, ...], field: str
+) -> dict[OpenTofuAddress, ResourceChange]:
+    by_address = {change.address: change for change in changes}
+    if len(by_address) != len(changes):
+        raise ExternalDocumentError("plan", field, "invalid document")
+    return by_address
+
+
+def _previous_run_state(
+    refreshed: StateDocument, drift: tuple[ResourceChange, ...]
+) -> StateDocument:
+    """Undo the refresh: put each drifted object back as the previous run left it.
+
+    A refresh can change an object or lose it, never invent one, so a drift
+    entry is an update whose ``after`` is the refreshed value or a delete of an
+    address the refreshed state no longer holds. Anything else means
+    ``prior_state`` is not the refresh these entries describe, and the merge
+    base cannot be rebuilt from it.
+    """
+    values = dict(refreshed.resources)
+    masks = dict(refreshed.sensitive_values)
+    identities = dict(refreshed.identities)
+    for change in drift:
+        current = values.get(change.address)
+        if change.before is None:
+            raise ExternalDocumentError("plan", "resource_drift", "invalid document")
+        if change.action is ActionVector.UPDATE:
+            consistent = current is not None and change.after == current
+        elif change.action is ActionVector.DELETE:
+            consistent = current is None and change.after is None
+        else:
+            consistent = False  # pragma: no mutate — equivalent: None is just as falsy
+        if not consistent:
+            raise ExternalDocumentError("plan", "resource_drift", "invalid document")
+        values[change.address] = change.before
+        masks[change.address] = change.before_sensitive
+        if change.before_identity is None:
+            identities.pop(change.address, None)
+        else:
+            identities[change.address] = change.before_identity
+    ordered = sorted(values)
+    return StateDocument(
+        tuple((address, values[address]) for address in ordered),
+        tuple((address, masks[address]) for address in ordered if address in masks),
+        tuple((address, identities[address]) for address in ordered if address in identities),
     )
 
 
@@ -92,17 +152,20 @@ def parse_state_document(value: object) -> StateDocument:
     if not isinstance(root, Mapping):
         raise ExternalDocumentError("state", "root_module", "invalid document")
     resources = _state_module_resources(root)
-    by_address: dict[
-        OpenTofuAddress, tuple[OpenTofuAddress, FrozenObject, FrozenObject]
-    ] = {}
-    for address, frozen, sensitive in resources:
-        if address in by_address:
+    by_address: dict[OpenTofuAddress, _StateRow] = {}
+    for row in resources:
+        if row[0] in by_address:
             raise ExternalDocumentError("state", "address", "invalid document")
-        by_address[address] = (address, frozen, sensitive)
+        by_address[row[0]] = row
     ordered = tuple(by_address[address] for address in sorted(by_address))
     return StateDocument(
-        tuple((address, frozen) for address, frozen, _ in ordered),
-        tuple((address, sensitive) for address, _, sensitive in ordered),
+        tuple((address, frozen) for address, frozen, _, _ in ordered),
+        tuple((address, sensitive) for address, _, sensitive, _ in ordered),
+        tuple(
+            (address, identity)
+            for address, _, _, identity in ordered
+            if identity is not None
+        ),
     )
 
 
@@ -210,10 +273,11 @@ def _validate_cty_type(value: object) -> None:
     raise ExternalDocumentError("provider_schema", "type", "invalid document")
 
 
-def _state_module_resources(
-    module: Mapping[str, object],
-) -> list[tuple[OpenTofuAddress, FrozenObject, FrozenObject]]:
-    resources: list[tuple[OpenTofuAddress, FrozenObject, FrozenObject]] = []
+_StateRow = tuple[OpenTofuAddress, FrozenObject, FrozenObject, FrozenObject | None]
+
+
+def _state_module_resources(module: Mapping[str, object]) -> list[_StateRow]:
+    resources: list[_StateRow] = []
     raw_resources = module.get("resources", [])
     if not isinstance(raw_resources, list):
         raise ExternalDocumentError("state", "resources", "invalid document")
@@ -226,6 +290,7 @@ def _state_module_resources(
             _sensitivity_mask(
                 row_map.get("sensitive_values", {}), "state", "sensitive_values"
             ),
+            _optional_identity(row_map.get("identity"), "state"),
         ))
     children = module.get("child_modules", [])
     if not isinstance(children, list):
@@ -271,7 +336,13 @@ def _resource_change(value: object) -> ResourceChange:
         after_unknown,
         before_sensitive,
         after_sensitive,
+        _optional_identity(change.get("before_identity"), "plan"),
+        _optional_identity(change.get("after_identity"), "plan"),
     )
+
+
+def _optional_identity(value: object, kind: str) -> FrozenObject | None:
+    return None if value is None else _frozen_object(value, kind, "identity")
 
 
 def _optional_mask(value: Mapping[str, object], field: str) -> FrozenObject:

@@ -1,0 +1,11 @@
+[
+  {
+    "_id": "0b8522ae-da64-4fb5-8181-3c328cc045c3",
+    "default_zone": false,
+    "name": "internal",
+    "network_ids": [
+      "6a9d37ad3346f05e9f31f325"
+    ],
+    "zone_key": ""
+  }
+]

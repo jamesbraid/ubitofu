@@ -104,19 +104,43 @@ class ResourceChange:
     after_unknown: FrozenObject
     before_sensitive: FrozenObject = FrozenObject(())
     after_sensitive: FrozenObject = FrozenObject(())
+    # The provider's resource identity, when it declares one. Older providers
+    # omit it, so None means unknown, never "no identity".
+    before_identity: FrozenObject | None = None
+    after_identity: FrozenObject | None = None
 
 
 @dataclass(frozen=True)
 class StateDocument:
     resources: tuple[tuple[OpenTofuAddress, FrozenObject], ...]
     sensitive_values: tuple[tuple[OpenTofuAddress, FrozenObject], ...] = ()
+    # Only for resources whose provider recorded an identity.
+    identities: tuple[tuple[OpenTofuAddress, FrozenObject], ...] = ()
 
 
 @dataclass(frozen=True)
 class PlanDocument:
+    """The three sides of a refreshed plan, kept apart.
+
+    OpenTofu refreshes before it plans, so the JSON ``prior_state`` is already
+    the provider's read of the controller, not what the previous run left.
+    Reading it as the merge base made every UI edit look like a pending code
+    change. The previous run survives only in ``resource_drift``, as each
+    drifted object's ``before``.
+    """
+
     format_version: tuple[int, int]
-    prior_state: StateDocument
+    # The merge base: the refreshed state with every drifted object put back
+    # the way the previous run left it, including objects the refresh lost.
+    previous_run_state: StateDocument
+    # The JSON ``prior_state`` exactly as OpenTofu wrote it.
+    refreshed_state: StateDocument
+    # ``resource_changes`` only. A drift entry says how the controller moved,
+    # not what applying the plan would do.
     changes: tuple[ResourceChange, ...]
+    # The provider's read of each address at plan time: the refreshed value,
+    # or a pending import's read, which the refreshed state does not hold yet.
+    # None for an address the refresh found gone.
     plan_time_live: tuple[tuple[OpenTofuAddress, FrozenObject | None], ...]
 
 

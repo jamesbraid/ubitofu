@@ -286,6 +286,48 @@ def test_resource_existence_table(
     assert (decision.disposition, decision.reason) == (disposition, reason)
 
 
+@pytest.mark.parametrize(
+    ("fresh_present", "disposition", "reason"),
+    [
+        (False, Disposition.NO_CHANGE, ReasonCode.CONCURRENT_CHANGE_CONVERGED),
+        (None, Disposition.ATTENTION, ReasonCode.STATE_ORPHANED),
+        (True, Disposition.ATTENTION, ReasonCode.STATE_ORPHANED),
+    ],
+)
+def test_removal_from_code_and_controller_converges_only_when_both_agree(
+    fresh_present, disposition, reason
+):
+    # Only a drift entry still names this address: the code dropped it, the
+    # refresh found it gone, and the plan has nothing left to do with it.
+    observation = replace(
+        _observation(
+            committed=False, base={"name": "lan"}, desired=None, live=None, action=None
+        ),
+        fresh_present=fresh_present,
+    )
+
+    decision = _plan(observation).decisions[0]
+
+    assert (decision.disposition, decision.reason) == (disposition, reason)
+
+
+def test_removal_from_code_conflicts_with_a_controller_edit():
+    decision = _plan(
+        _observation(
+            committed=False,
+            base={"name": "lan"},
+            desired=None,
+            live={"name": "renamed"},
+            action=ActionVector.DELETE,
+        )
+    ).decisions[0]
+
+    assert (decision.disposition, decision.reason) == (
+        Disposition.CONFLICT,
+        ReasonCode.DELETE_MODIFY_CONFLICT,
+    )
+
+
 def test_new_live_resource_appends_typed_resource_and_import_intents():
     decision = _plan(
         _observation(

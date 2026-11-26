@@ -67,23 +67,9 @@ def _state_backed_device_deletion(
         {
             "format_version": "1.2",
             "errored": False,
-            "prior_state": {
-                "format_version": "1.0",
-                "values": {
-                    "root_module": {
-                        "resources": [
-                            {
-                                "address": "unifi_device.deleted",
-                                "mode": "managed",
-                                "type": "unifi_device",
-                                "name": "deleted",
-                                "values": values,
-                                "sensitive_values": {},
-                            }
-                        ]
-                    }
-                },
-            },
+            # The refresh lost the device, so only the drift entry still
+            # holds what the previous run recorded.
+            "prior_state": {"format_version": "1.0", "values": {"root_module": {}}},
             "resource_changes": [
                 {
                     "address": "unifi_device.deleted",
@@ -340,7 +326,7 @@ def test_re_keyed_controller_object_blocks_instead_of_appending_a_duplicate(tmp_
         {
             "format_version": "1.2",
             "errored": False,
-            "prior_state": _zone_state(managed),
+            "prior_state": {"format_version": "1.0", "values": {"root_module": {}}},
             "resource_changes": [_zone_change(["create"], None, planned)],
             "resource_drift": [_zone_change(["delete"], managed, None)],
         },
@@ -370,7 +356,7 @@ def test_provider_re_homed_id_blocks_capture_of_upgrade_damage(tmp_path):
         {
             "format_version": "1.2",
             "errored": False,
-            "prior_state": _zone_state(managed),
+            "prior_state": _zone_state(refreshed),
             "resource_changes": [
                 _zone_change(
                     ["update"],
@@ -378,6 +364,7 @@ def test_provider_re_homed_id_blocks_capture_of_upgrade_damage(tmp_path):
                     {**refreshed, "network_ids": ["6a9d37ad3346f05e9f31f325"]},
                 )
             ],
+            "resource_drift": [_zone_change(["update"], managed, refreshed)],
         },
     )
 

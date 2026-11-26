@@ -1,0 +1,168 @@
+{
+  "format_version": "1.0",
+  "provider_schemas": {
+    "registry.terraform.io/jamesbraid/unifi": {
+      "resource_schemas": {
+        "unifi_firewall_group": {
+          "block": {
+            "attributes": {
+              "id": {
+                "computed": true,
+                "description": "The ID of the firewall group.",
+                "description_kind": "plain",
+                "type": "string"
+              },
+              "members": {
+                "description": "The members of the firewall group.",
+                "description_kind": "plain",
+                "required": true,
+                "type": [
+                  "set",
+                  "string"
+                ]
+              },
+              "name": {
+                "description": "The name of the firewall group.",
+                "description_kind": "plain",
+                "required": true,
+                "type": "string"
+              },
+              "site": {
+                "computed": true,
+                "description": "The name of the site to associate the firewall group with.",
+                "description_kind": "plain",
+                "optional": true,
+                "type": "string"
+              },
+              "timeouts": {
+                "description_kind": "plain",
+                "nested_type": {
+                  "attributes": {
+                    "create": {
+                      "description": "A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as \"30s\" or \"2h45m\". Valid time units are \"s\" (seconds), \"m\" (minutes), \"h\" (hours).",
+                      "description_kind": "plain",
+                      "optional": true,
+                      "type": "string"
+                    },
+                    "delete": {
+                      "description": "A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as \"30s\" or \"2h45m\". Valid time units are \"s\" (seconds), \"m\" (minutes), \"h\" (hours). Setting a timeout for a Delete operation is only applicable if changes are saved into state before the destroy operation occurs.",
+                      "description_kind": "plain",
+                      "optional": true,
+                      "type": "string"
+                    },
+                    "read": {
+                      "description": "A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as \"30s\" or \"2h45m\". Valid time units are \"s\" (seconds), \"m\" (minutes), \"h\" (hours). Read operations occur during any refresh or planning operation when refresh is enabled.",
+                      "description_kind": "plain",
+                      "optional": true,
+                      "type": "string"
+                    },
+                    "update": {
+                      "description": "A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as \"30s\" or \"2h45m\". Valid time units are \"s\" (seconds), \"m\" (minutes), \"h\" (hours).",
+                      "description_kind": "plain",
+                      "optional": true,
+                      "type": "string"
+                    }
+                  },
+                  "nesting_mode": "single"
+                },
+                "optional": true
+              },
+              "type": {
+                "description": "The type of the firewall group. Must be one of: `address-group`, `port-group`, or `ipv6-address-group`.",
+                "description_kind": "plain",
+                "required": true,
+                "type": "string"
+              }
+            },
+            "description": "`unifi_firewall_group` manages groups of addresses or ports for use in firewall rules (`unifi_firewall_rule`).",
+            "description_kind": "plain"
+          },
+          "version": 0
+        },
+        "unifi_firewall_zone": {
+          "block": {
+            "attributes": {
+              "default_zone": {
+                "computed": true,
+                "description": "Whether this is a controller default zone.",
+                "description_kind": "markdown",
+                "type": "bool"
+              },
+              "id": {
+                "computed": true,
+                "description": "The ID of the firewall zone.",
+                "description_kind": "markdown",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name of the firewall zone.",
+                "description_kind": "markdown",
+                "required": true,
+                "type": "string"
+              },
+              "network_ids": {
+                "computed": true,
+                "description": "IDs of the networks assigned to this zone.",
+                "description_kind": "markdown",
+                "optional": true,
+                "type": [
+                  "list",
+                  "string"
+                ]
+              },
+              "site": {
+                "computed": true,
+                "description": "The name of the site the zone belongs to.",
+                "description_kind": "markdown",
+                "optional": true,
+                "type": "string"
+              },
+              "timeouts": {
+                "description_kind": "plain",
+                "nested_type": {
+                  "attributes": {
+                    "create": {
+                      "description": "A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as \"30s\" or \"2h45m\". Valid time units are \"s\" (seconds), \"m\" (minutes), \"h\" (hours).",
+                      "description_kind": "plain",
+                      "optional": true,
+                      "type": "string"
+                    },
+                    "delete": {
+                      "description": "A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as \"30s\" or \"2h45m\". Valid time units are \"s\" (seconds), \"m\" (minutes), \"h\" (hours). Setting a timeout for a Delete operation is only applicable if changes are saved into state before the destroy operation occurs.",
+                      "description_kind": "plain",
+                      "optional": true,
+                      "type": "string"
+                    },
+                    "read": {
+                      "description": "A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as \"30s\" or \"2h45m\". Valid time units are \"s\" (seconds), \"m\" (minutes), \"h\" (hours). Read operations occur during any refresh or planning operation when refresh is enabled.",
+                      "description_kind": "plain",
+                      "optional": true,
+                      "type": "string"
+                    },
+                    "update": {
+                      "description": "A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as \"30s\" or \"2h45m\". Valid time units are \"s\" (seconds), \"m\" (minutes), \"h\" (hours).",
+                      "description_kind": "plain",
+                      "optional": true,
+                      "type": "string"
+                    }
+                  },
+                  "nesting_mode": "single"
+                },
+                "optional": true
+              },
+              "zone_key": {
+                "computed": true,
+                "description": "The controller-assigned key of the zone.",
+                "description_kind": "markdown",
+                "type": "string"
+              }
+            },
+            "description": "Manages a zone-based firewall zone (UniFi OS 8.x+). Create a zone and attach networks to it, then reference its `id` from `unifi_firewall_policy`.",
+            "description_kind": "markdown"
+          },
+          "version": 0
+        }
+      }
+    }
+  }
+}

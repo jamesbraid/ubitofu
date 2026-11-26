@@ -184,7 +184,7 @@ def test_parse_plan_retains_only_used_saved_plan_fields_and_deep_copies_input():
                             "mode": "managed",
                             "type": "unifi_network",
                             "name": "lan",
-                            "values": {"name": "lan", "vlan": 10},
+                            "values": {"name": "lan", "vlan": 11},
                             "provider_name": "ignored-minor-field",
                         }
                     ]
@@ -227,12 +227,16 @@ def test_parse_plan_retains_only_used_saved_plan_fields_and_deep_copies_input():
     raw["resource_changes"][0]["change"]["before"]["vlan"] = 999
 
     assert parsed.format_version == (1, 99)
-    assert parsed.prior_state.resources[0][1] == FrozenObject(
-        (("name", "lan"), ("vlan", 10))
+    assert parsed.refreshed_state.resources[0][1] == FrozenObject(
+        (("name", "lan"), ("vlan", 11))
+    )
+    assert parsed.previous_run_state.resources[0][1] == FrozenObject(
+        (("name", "lan"), ("vlan", 9))
     )
     assert parsed.changes[0].before == FrozenObject((("name", "lan"), ("vlan", 11)))
     assert parsed.changes[0].after_unknown == FrozenObject((("computed", True),))
     assert parsed.plan_time_live[0][1] == parsed.changes[0].before
+    assert len(parsed.changes) == 1
 
 
 def test_parse_plan_retains_sensitive_masks_without_exposing_values_through_them():
@@ -304,7 +308,8 @@ def test_parse_fresh_create_accepts_omitted_prior_state_and_root_false_mask():
 
     parsed = parse_plan_document(raw)
 
-    assert parsed.prior_state.resources == ()
+    assert parsed.refreshed_state.resources == ()
+    assert parsed.previous_run_state.resources == ()
     assert parsed.changes[0].before_sensitive == FrozenObject(())
     assert parsed.changes[0].after_sensitive == FrozenObject(())
 
@@ -468,7 +473,7 @@ def test_installed_opentofu_create_and_delete_documents_match_parser_contract(tm
     assert create_raw["resource_changes"][0]["change"]["before_sensitive"] is False
 
     create = parse_plan_document(create_raw)
-    assert create.prior_state.resources == ()
+    assert create.refreshed_state.resources == ()
     assert create.changes[0].action is ActionVector.CREATE
     assert create.changes[0].before_sensitive == FrozenObject(())
 
@@ -724,3 +729,264 @@ def test_parse_plan_rejects_malformed_used_fields(mutator):
 
     with pytest.raises(ExternalDocumentError):
         parse_plan_document(raw)
+
+
+def _rejection(raw):
+    with pytest.raises(ExternalDocumentError) as exc_info:
+        parse_plan_document(raw)
+    return str(exc_info.value)
+
+
+def _refreshed_plan(*, prior=None, changes=(), drift=None, prior_extra=None):
+    raw = {
+        "format_version": "1.2",
+        "errored": False,
+        "resource_changes": list(changes),
+    }
+    if prior is not None:
+        raw["prior_state"] = _state_document_with_resource({
+            "address": "unifi_network.lan",
+            "mode": "managed",
+            "type": "unifi_network",
+            "name": "lan",
+            "values": prior,
+            **(prior_extra or {}),
+        })
+    if drift is not None:
+        raw["resource_drift"] = list(drift)
+    return raw
+
+
+_LAN = parse_opentofu_address("unifi_network.lan")
+
+
+def test_drift_update_puts_the_previous_run_back_as_the_merge_base():
+    refreshed = {"name": "lan", "vlan": 20, "passphrase": "synthetic-ui"}
+    plan = parse_plan_document(_refreshed_plan(
+        prior=refreshed,
+        prior_extra={"sensitive_values": {"passphrase": True}},
+        changes=[_resource_change(
+            actions=["update"], before=refreshed, after={**refreshed, "vlan": 10},
+        )],
+        drift=[_resource_change(
+            actions=["update"],
+            before={"name": "lan", "vlan": 10, "auth": "synthetic-base"},
+            after=refreshed,
+            before_sensitive={"auth": True},
+        )],
+    ))
+
+    assert plan.previous_run_state.resources == (
+        (_LAN, freeze_value({"name": "lan", "vlan": 10, "auth": "synthetic-base"})),
+    )
+    assert plan.previous_run_state.sensitive_values == ((_LAN, freeze_value({"auth": True})),)
+    assert plan.refreshed_state.sensitive_values == (
+        (_LAN, freeze_value({"passphrase": True})),
+    )
+    assert plan.plan_time_live == ((_LAN, freeze_value(refreshed)),)
+    assert [change.action for change in plan.changes] == [ActionVector.UPDATE]
+
+
+def test_drift_under_a_no_op_change_still_sets_the_merge_base():
+    # A provider that rewrites a value on Read plans a no-op, so the drift
+    # entry is the only record of what the previous run held.
+    refreshed = {"id": "new", "name": "lan"}
+    plan = parse_plan_document(_refreshed_plan(
+        prior=refreshed,
+        changes=[_resource_change(actions=["no-op"], before=refreshed, after=refreshed)],
+        drift=[_resource_change(
+            actions=["update"], before={"id": "old", "name": "lan"}, after=refreshed
+        )],
+    ))
+
+    assert plan.previous_run_state.resources == (
+        (_LAN, freeze_value({"id": "old", "name": "lan"})),
+    )
+    assert plan.plan_time_live == ((_LAN, freeze_value(refreshed)),)
+
+
+def test_identities_are_read_when_present_and_follow_the_drift_back():
+    refreshed = {"id": "new", "name": "lan"}
+    noop = _resource_change(actions=["no-op"], before=refreshed, after=refreshed)
+    noop["change"] |= {"before_identity": {"id": "new"}, "after_identity": {"id": "new"}}
+    drift = _resource_change(actions=["update"], before={"id": "old"}, after=refreshed)
+    drift["change"] |= {"before_identity": {"id": "old"}, "after_identity": {"id": "new"}}
+
+    plan = parse_plan_document(_refreshed_plan(
+        prior=refreshed,
+        prior_extra={"identity": {"id": "new"}},
+        changes=[noop],
+        drift=[drift],
+    ))
+
+    assert plan.refreshed_state.identities == ((_LAN, freeze_value({"id": "new"})),)
+    assert plan.previous_run_state.identities == ((_LAN, freeze_value({"id": "old"})),)
+    assert plan.changes[0].before_identity == freeze_value({"id": "new"})
+    assert plan.changes[0].after_identity == freeze_value({"id": "new"})
+
+
+def test_missing_identities_stay_unknown_rather_than_carried_across_the_drift():
+    refreshed = {"id": "new", "name": "lan"}
+    plan = parse_plan_document(_refreshed_plan(
+        prior=refreshed,
+        prior_extra={"identity": {"id": "new"}},
+        changes=[_resource_change(actions=["no-op"], before=refreshed, after=refreshed)],
+        drift=[_resource_change(actions=["update"], before={"id": "old"}, after=refreshed)],
+    ))
+
+    assert plan.changes[0].before_identity is None
+    assert plan.refreshed_state.identities == ((_LAN, freeze_value({"id": "new"})),)
+    assert plan.previous_run_state.identities == ()
+
+
+@pytest.mark.parametrize("field", ["before_identity", "after_identity"])
+@pytest.mark.parametrize("identity", [[], "id", 1])
+def test_malformed_change_identity_is_rejected(field, identity):
+    refreshed = {"name": "lan"}
+    change = _resource_change(actions=["no-op"], before=refreshed, after=refreshed)
+    change["change"][field] = identity
+
+    assert _rejection(_refreshed_plan(prior=refreshed, changes=[change])) == (
+        "invalid plan document (identity): invalid document"
+    )
+
+
+def test_malformed_state_identity_is_rejected():
+    with pytest.raises(ExternalDocumentError) as exc_info:
+        parse_state_document(_state_document_with_resource({
+            "address": "unifi_network.lan",
+            "mode": "managed",
+            "type": "unifi_network",
+            "name": "lan",
+            "values": {},
+            "identity": [],
+        }))
+
+    assert str(exc_info.value) == "invalid state document (identity): invalid document"
+
+
+def test_state_rejects_the_same_address_twice():
+    row = {
+        "address": "unifi_network.lan",
+        "mode": "managed",
+        "type": "unifi_network",
+        "name": "lan",
+        "values": {},
+    }
+
+    with pytest.raises(ExternalDocumentError) as exc_info:
+        parse_state_document({
+            "format_version": "1.0",
+            "values": {"root_module": {"resources": [row, row]}},
+        })
+
+    assert str(exc_info.value) == "invalid state document (address): invalid document"
+
+
+def test_drift_only_deletion_stays_out_of_planned_changes():
+    plan = parse_plan_document(_refreshed_plan(
+        drift=[_resource_change(actions=["delete"], before={"name": "lan"}, after=None)],
+    ))
+
+    assert plan.changes == ()
+    assert plan.refreshed_state.resources == ()
+    assert plan.previous_run_state.resources == ((_LAN, freeze_value({"name": "lan"})),)
+    assert plan.plan_time_live == ((_LAN, None),)
+
+
+def test_pending_import_read_is_live_before_state_holds_it():
+    read = {"id": "imported", "name": "lan"}
+    raw = _refreshed_plan(
+        changes=[_resource_change(actions=["no-op"], before=read, after=read)],
+    )
+    raw["prior_state"] = {"format_version": "1.0", "values": {}}
+
+    plan = parse_plan_document(raw)
+
+    assert plan.previous_run_state.resources == ()
+    assert plan.plan_time_live == ((_LAN, freeze_value(read)),)
+
+
+@pytest.mark.parametrize(
+    ("prior", "drift"),
+    [
+        ({"vlan": 20}, _resource_change(
+            actions=["update"], before={"vlan": 10}, after={"vlan": 30})),
+        (None, _resource_change(
+            actions=["update"], before={"vlan": 10}, after={"vlan": 20})),
+        ({"vlan": 20}, _resource_change(
+            actions=["delete"], before={"vlan": 20}, after=None)),
+        (None, _resource_change(actions=["delete"], before=None, after=None)),
+        (None, _resource_change(actions=["create"], before=None, after={"vlan": 20})),
+        ({"vlan": 20}, _resource_change(
+            actions=["no-op"], before={"vlan": 20}, after={"vlan": 20})),
+        ({"vlan": 20}, _resource_change(
+            actions=["delete", "create"], before={"vlan": 10}, after={"vlan": 20})),
+    ],
+    ids=[
+        "update-ends-elsewhere", "update-of-nothing", "delete-of-present",
+        "delete-without-before", "create", "no-op", "replace",
+    ],
+)
+def test_drift_that_does_not_describe_this_refresh_is_rejected(prior, drift):
+    changes = (
+        [_resource_change(actions=["no-op"], before=prior, after=prior)]
+        if prior is not None
+        else []
+    )
+
+    raw = _refreshed_plan(prior=prior, changes=changes, drift=[drift])
+
+    assert _rejection(raw) == "invalid plan document (resource_drift): invalid document"
+
+
+def test_duplicate_drift_entries_are_rejected():
+    entry = _resource_change(actions=["delete"], before={"vlan": 10}, after=None)
+
+    assert _rejection(_refreshed_plan(drift=[entry, entry])) == (
+        "invalid plan document (resource_drift): invalid document"
+    )
+
+
+def test_duplicate_planned_changes_are_rejected():
+    entry = _resource_change(actions=["create"], before=None, after={"vlan": 10})
+
+    assert _rejection(_refreshed_plan(changes=[entry, entry])) == (
+        "invalid plan document (resource_changes): invalid document"
+    )
+
+
+def test_change_that_does_not_start_from_the_refreshed_object_is_rejected():
+    # What a plan read against the previous run instead of the refresh would
+    # look like: nothing downstream could tell its live side from its base.
+    raw = _refreshed_plan(
+        prior={"vlan": 10},
+        changes=[_resource_change(
+            actions=["update"], before={"vlan": 20}, after={"vlan": 10})],
+    )
+
+    assert _rejection(raw) == "invalid plan document (resource_changes): invalid document"
+
+
+def test_data_source_read_is_not_held_to_the_managed_refresh_rule():
+    row = {
+        "address": "data.unifi_network.lan",
+        "mode": "data",
+        "type": "unifi_network",
+        "name": "lan",
+    }
+    raw = {
+        "format_version": "1.2",
+        "errored": False,
+        "prior_state": _state_document_with_resource({**row, "values": {"vlan": 10}}),
+        "resource_changes": [{**row, "change": {
+            "actions": ["read"], "before": None, "after": {"vlan": 20},
+            "after_unknown": {},
+        }}],
+    }
+
+    plan = parse_plan_document(raw)
+
+    assert plan.plan_time_live == (
+        (parse_opentofu_address("data.unifi_network.lan"), freeze_value({"vlan": 10})),
+    )

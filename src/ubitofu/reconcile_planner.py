@@ -337,6 +337,19 @@ def _existence_decision(observation: ResourceObservation) -> ResourceDecision | 
             else ReasonCode.PENDING_FORGET
         )
         return _decision(observation, Disposition.PRESERVE_CODE, reason)
+    if (
+        not committed
+        and base is not None
+        and desired is None
+        and live is None
+        and action is None
+        and observation.fresh_present is False
+    ):
+        # Code removed it and the controller lost it too. The refresh already
+        # dropped it from state, so the plan has nothing left to do.
+        return _decision(
+            observation, Disposition.NO_CHANGE, ReasonCode.CONCURRENT_CHANGE_CONVERGED
+        )
     if not committed and base is not None and desired is None:
         return _decision(observation, Disposition.ATTENTION, ReasonCode.STATE_ORPHANED)
     if committed and base is None and action is None:

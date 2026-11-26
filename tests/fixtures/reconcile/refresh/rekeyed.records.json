@@ -1,0 +1,13 @@
+[
+  {
+    "_id": "6b08807767e846de0ac63c9b",
+    "external_id": "f729dfed-d8e7-4630-a45e-98036118fe70",
+    "group_members": [
+      "10.0.0.10",
+      "10.0.0.11"
+    ],
+    "group_type": "address-group",
+    "name": "lab-hosts",
+    "site_id": "000000000000000000000001"
+  }
+]

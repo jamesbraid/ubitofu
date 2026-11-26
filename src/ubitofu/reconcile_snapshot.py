@@ -45,8 +45,16 @@ def normalize_reconcile_snapshot(
 ) -> ReconcileSnapshot:
     """Build observations without I/O or substituting current backend state."""
     schema_by_type = dict(schema.resources)
-    base = dict(plan.prior_state.resources)
-    state_sensitive = dict(plan.prior_state.sensitive_values)
+    # The previous run is the merge base and the refresh is live. Reading the
+    # refreshed state as the base would make base == live everywhere, so a
+    # UI edit would look like pending code and the next apply would revert it.
+    base = dict(plan.previous_run_state.resources)
+    retained_masks = (
+        dict(plan.previous_run_state.sensitive_values),
+        dict(plan.refreshed_state.sensitive_values),
+    )
+    base_identities = dict(plan.previous_run_state.identities)
+    live_identities = dict(plan.refreshed_state.identities)
     changes = {change.address: change for change in plan.changes}
     plan_time_live = dict(plan.plan_time_live)
     projected = {resource.address: resource for resource in live.resources}
@@ -84,9 +92,10 @@ def normalize_reconcile_snapshot(
         if change is not None:
             secret_paths.update(_truthy_paths(change.before_sensitive))
             secret_paths.update(_truthy_paths(change.after_sensitive))
-        retained_sensitive = state_sensitive.get(address)
-        if retained_sensitive is not None:
-            secret_paths.update(_truthy_paths(retained_sensitive))
+        for masks in retained_masks:
+            retained_sensitive = masks.get(address)
+            if retained_sensitive is not None:
+                secret_paths.update(_truthy_paths(retained_sensitive))
         if secret_paths and resource_schema is None:
             raise ExternalDocumentError(
                 "provider_schema", "resource_schema", "missing field"
@@ -116,8 +125,12 @@ def normalize_reconcile_snapshot(
             base_value if base_value is not None else fresh_value,
             secret_paths,
         )
-        base_id = _provider_id(base_value)
-        live_id = _provider_id(live_value)
+        base_id, live_id = _provider_ids(
+            base_value,
+            live_value,
+            base_identities.get(address),
+            live_identities.get(address),
+        )
         if projection is not None:
             selected_paths = projection.comparable_paths
             base_value = _select_paths(base_value, selected_paths)
@@ -252,6 +265,24 @@ def _natural_key(
         None if (attribute,) in secret_paths else fields.get(attribute)
         for attribute in policy.attributes
     )
+
+
+def _provider_ids(
+    base: FrozenObject | None,
+    live: FrozenObject | None,
+    base_identity: FrozenObject | None,
+    live_identity: FrozenObject | None,
+) -> tuple[str | None, str | None]:
+    """Name the controller object each side points at, from one source for both.
+
+    The provider's resource identity says it directly, but older providers
+    omit it, so the `id` attribute stands in. Mixing the two would compare
+    unlike things and report a re-key that never happened.
+    """
+    if base_identity is not None and live_identity is not None:
+        # Frozen objects keep their keys sorted, so the repr is canonical.
+        return repr(base_identity), repr(live_identity)
+    return _provider_id(base), _provider_id(live)
 
 
 def _provider_id(value: FrozenObject | None) -> str | None:

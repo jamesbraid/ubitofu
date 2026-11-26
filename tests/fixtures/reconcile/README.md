@@ -29,3 +29,29 @@ The device-collision shape follows `unifi_device` blocks keyed by MAC. The orpha
 shape uses a `unifi_port_forward` present in state but absent from committed
 config. The WLAN secret shape follows a `unifi_wlan` whose `passphrase` is a
 write-only sensitive field.
+
+## Refreshed plans (`refresh/`)
+
+Real `tofu show -json` output from OpenTofu 1.12.0 and the pinned provider
+against the pinned seeded controller. Each plan follows one
+`unifi_firewall_group.lab` that a previous run applied as `lab-hosts`, after
+the controller API changed it the way the UI would. `<shape>.records.json` is
+the controller's `rest/firewallgroup` collection taken right after the plan.
+
+OpenTofu refreshes before it plans, so `prior_state` already holds the
+controller's current values. The previous run survives only as each
+`resource_drift` entry's `before`, and a refresh that leaves no objects drops
+`prior_state` from the document altogether.
+
+| Shape | What changed on the controller |
+|-------|-------------------------------|
+| `insync` | Nothing |
+| `ui_edit` | Renamed to `lab-servers` |
+| `conflict` | Renamed to `lab-servers` while the HCL renames it to `lab-clients` |
+| `deleted` | Deleted |
+| `rekeyed` | Deleted and recreated with the same name, so it has a new id |
+| `rehomed_noop` | Not captured here: a `unifi_firewall_zone` in the shape a provider build that re-homes ids on Read produced, a no-op change whose drift entry carries the old id |
+
+Scrubbed: the provider block's URL and password, the site name, the site id
+in the records, and the timestamp. `schema.json` keeps only the two resource
+schemas these plans use.

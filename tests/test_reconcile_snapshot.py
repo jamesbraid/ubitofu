@@ -36,6 +36,11 @@ def _object(value):
     return frozen
 
 
+def _refreshed(live):
+    """The refreshed state a plan with these plan-time reads would carry."""
+    return StateDocument(tuple((address, value) for address, value in live if value is not None))
+
+
 def _module(*, editable=True):
     source = IndexedSource(
         PurePosixPath("main.tf" if editable else "main.tf.json"),
@@ -62,6 +67,7 @@ def _inputs(*, projection_reasons=()):
     plan = PlanDocument(
         (1, 0),
         StateDocument(((address, _object({"name": "lan", "vlan": 10, "runtime": "base"})),)),
+        _refreshed(((address, change.before),)),
         (change,),
         ((address, change.before),),
     )
@@ -111,7 +117,11 @@ def test_normalization_classifies_sensitive_values_then_discards_them():
         mask,
     )
     plan = PlanDocument(
-        (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+        (1, 0),
+        StateDocument(((address, base),)),
+        _refreshed(((address, live),)),
+        (change,),
+        ((address, live),),
     )
     schema = ProviderSchema((("unifi_wlan", _object({"block": {"attributes": {
         "name": {"type": "string", "optional": True},
@@ -145,7 +155,11 @@ def test_normalization_marks_write_only_secret_fact_as_incomparable_without_valu
         address, ActionVector.UPDATE, live, desired, _object({}), mask, mask
     )
     plan = PlanDocument(
-        (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+        (1, 0),
+        StateDocument(((address, base),)),
+        _refreshed(((address, live),)),
+        (change,),
+        ((address, live),),
     )
     schema = ProviderSchema((("unifi_wlan", _object({"block": {"attributes": {
         "name": {"type": "string", "optional": True},
@@ -176,6 +190,7 @@ def test_normalization_scrubs_secret_values_without_a_controller_projection():
     plan = PlanDocument(
         (1, 0),
         StateDocument(((address, base),), ((address, mask),)),
+        _refreshed(((address, live),)),
         (change,),
         ((address, live),),
     )
@@ -210,7 +225,11 @@ def test_normalization_scrubs_nested_block_type_secret_values():
     live = _object({"name": "lan", "auth": [{"token": "synthetic-ui"}]})
     change = ResourceChange(address, ActionVector.UPDATE, live, desired, _object({}))
     plan = PlanDocument(
-        (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+        (1, 0),
+        StateDocument(((address, base),)),
+        _refreshed(((address, live),)),
+        (change,),
+        ((address, live),),
     )
     schema = ProviderSchema((("unifi_network", _object({"block": {
         "attributes": {"name": {"type": "string", "optional": True}},
@@ -250,7 +269,11 @@ def test_nested_sensitive_map_keys_are_wildcarded_in_public_conflict_receipts(
     live = _object({"credentials": {dynamic_key: {"token": secrets[2]}}})
     change = ResourceChange(address, ActionVector.UPDATE, live, desired, _object({}))
     plan_document = PlanDocument(
-        (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+        (1, 0),
+        StateDocument(((address, base),)),
+        _refreshed(((address, live),)),
+        (change,),
+        ((address, live),),
     )
     schema = ProviderSchema((('unifi_network', _object({"block": {
         "block_types": {"credentials": {
@@ -303,7 +326,11 @@ def test_nested_sensitive_set_indexes_are_wildcarded_in_public_conflict_paths():
     live = _object({"credentials": [{"name": "tenant.one", "token": "set-live"}]})
     change = ResourceChange(address, ActionVector.UPDATE, live, desired, _object({}))
     plan_document = PlanDocument(
-        (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+        (1, 0),
+        StateDocument(((address, base),)),
+        _refreshed(((address, live),)),
+        (change,),
+        ((address, live),),
     )
     schema = ProviderSchema((('unifi_network', _object({"block": {
         "block_types": {"credentials": {
@@ -351,7 +378,11 @@ def test_plain_sensitive_map_attribute_keys_are_wildcarded_in_public_receipts(
         after_sensitive=mask,
     )
     plan_document = PlanDocument(
-        (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+        (1, 0),
+        StateDocument(((address, base),)),
+        _refreshed(((address, live),)),
+        (change,),
+        ((address, live),),
     )
     schema = ProviderSchema((('unifi_network', _object({"block": {"attributes": {
         "credentials": {"type": ["map", "string"], "optional": True},
@@ -420,7 +451,11 @@ def test_plain_cty_nested_map_set_list_and_object_paths_use_only_dynamic_wildcar
     }}})),))
     snapshot = normalize_reconcile_snapshot(
         plan=PlanDocument(
-            (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+            (1, 0),
+            StateDocument(((address, base),)),
+            _refreshed(((address, live),)),
+            (change,),
+            ((address, live),),
         ),
         schema=schema,
         live=ControllerProjection((), (), "b" * 64),
@@ -482,7 +517,11 @@ def test_plain_cty_tuple_positions_and_object_names_remain_static_around_wildcar
     }}})),))
     snapshot = normalize_reconcile_snapshot(
         plan=PlanDocument(
-            (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+            (1, 0),
+            StateDocument(((address, base),)),
+            _refreshed(((address, live),)),
+            (change,),
+            ((address, live),),
         ),
         schema=schema,
         live=ControllerProjection((), (), "b" * 64),
@@ -520,7 +559,11 @@ def test_malformed_consumed_cty_type_fails_before_sensitive_map_key_is_public():
         after_sensitive=mask,
     )
     plan = PlanDocument(
-        (1, 0), StateDocument(((address, values),)), (change,), ((address, values),)
+        (1, 0),
+        StateDocument(((address, values),)),
+        _refreshed(((address, values),)),
+        (change,),
+        ((address, values),),
     )
     assert plan.changes[0].before_sensitive == mask
 
@@ -604,7 +647,11 @@ def test_dynamic_cty_map_keys_are_conservatively_wildcarded_in_public_receipts(
     }}})),))
     snapshot = normalize_reconcile_snapshot(
         plan=PlanDocument(
-            (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+            (1, 0),
+            StateDocument(((address, base),)),
+            _refreshed(((address, live),)),
+            (change,),
+            ((address, live),),
         ),
         schema=schema,
         live=ControllerProjection((), (), "b" * 64),
@@ -651,7 +698,11 @@ def test_dynamic_cty_recursively_wildcards_unknown_map_and_sequence_identities()
     }}})),))
     snapshot = normalize_reconcile_snapshot(
         plan=PlanDocument(
-            (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+            (1, 0),
+            StateDocument(((address, base),)),
+            _refreshed(((address, live),)),
+            (change,),
+            ((address, live),),
         ),
         schema=schema,
         live=ControllerProjection((), (), "b" * 64),
@@ -700,6 +751,7 @@ def test_scalar_cty_rejects_nested_sensitive_mask_paths_before_public_outcomes(
             plan=PlanDocument(
                 (1, 0),
                 StateDocument(((address, values),)),
+                _refreshed(((address, values),)),
                 (change,),
                 ((address, values),),
             ),
@@ -741,7 +793,11 @@ def test_dotted_static_object_key_is_wildcarded_in_public_receipts():
     }}})),))
     snapshot = normalize_reconcile_snapshot(
         plan=PlanDocument(
-            (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+            (1, 0),
+            StateDocument(((address, base),)),
+            _refreshed(((address, live),)),
+            (change,),
+            ((address, live),),
         ),
         schema=schema,
         live=ControllerProjection((), (), "b" * 64),
@@ -780,7 +836,11 @@ def test_single_nested_block_projects_static_sensitive_attribute_path():
 
     snapshot = normalize_reconcile_snapshot(
         plan=PlanDocument(
-            (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+            (1, 0),
+            StateDocument(((address, base),)),
+            _refreshed(((address, live),)),
+            (change,),
+            ((address, live),),
         ),
         schema=schema,
         live=ControllerProjection((), (), "b" * 64),
@@ -814,7 +874,11 @@ def test_dynamic_cty_uses_observation_that_contains_path_amid_mixed_shapes():
 
     snapshot = normalize_reconcile_snapshot(
         plan=PlanDocument(
-            (1, 0), StateDocument(((address, base),)), (change,), ((address, live),)
+            (1, 0),
+            StateDocument(((address, base),)),
+            _refreshed(((address, live),)),
+            (change,),
+            ((address, live),),
         ),
         schema=schema,
         live=ControllerProjection((), (), "b" * 64),
@@ -974,6 +1038,7 @@ def test_normalization_keeps_import_identity_separate_from_comparable_values():
     plan = PlanDocument(
         (1, 0),
         StateDocument(()),
+        _refreshed(((address, values),)),
         (ResourceChange(address, ActionVector.NOOP, values, values, _object({})),),
         ((address, values),),
     )
@@ -1009,6 +1074,7 @@ def test_normalization_retains_manifest_lifecycle_and_collection_identity():
     plan = PlanDocument(
         (1, 0),
         StateDocument(((address, values),)),
+        _refreshed(((address, values),)),
         (ResourceChange(address, ActionVector.NOOP, values, values, _object({})),),
         ((address, values),),
     )
@@ -1097,7 +1163,8 @@ def _identity_snapshot(*, base, after, before, action, projection, schema=None):
     address = projection.address
     change = ResourceChange(address, action, before, after, _object({}))
     state = () if base is None else ((address, base),)
-    plan = PlanDocument((1, 0), StateDocument(state), (change,), ((address, before),))
+    live = ((address, before),)
+    plan = PlanDocument((1, 0), StateDocument(state), _refreshed(live), (change,), live)
     return normalize_reconcile_snapshot(
         plan=plan,
         schema=ProviderSchema(() if schema is None else ((address.resource_type, schema),)),
@@ -1129,7 +1196,7 @@ def test_normalization_reads_natural_key_from_an_unmanaged_controller_record():
     projection = ProjectedControllerResource(
         address, _object({"name": "iot"}), (("name",),), True, _UUID
     )
-    plan = PlanDocument((1, 0), StateDocument(()), (), ())
+    plan = PlanDocument((1, 0), StateDocument(()), _refreshed(()), (), ())
 
     observation = normalize_reconcile_snapshot(
         plan=plan,
@@ -1264,7 +1331,8 @@ def test_normalization_orders_union_and_emits_one_observation_per_address():
     extra = parse_opentofu_address("unifi_network.extra")
     plan = PlanDocument(
         plan.format_version,
-        StateDocument((*plan.prior_state.resources, (extra, _object({"name": "extra"})))),
+        StateDocument((*plan.previous_run_state.resources, (extra, _object({"name": "extra"})))),
+        _refreshed(plan.plan_time_live),
         plan.changes,
         plan.plan_time_live,
     )
@@ -1286,7 +1354,8 @@ def test_normalization_keeps_current_and_deposed_instances_as_distinct_observati
     deposed_values = _object({"name": "old", "vlan": 5})
     plan = PlanDocument(
         plan.format_version,
-        StateDocument((*plan.prior_state.resources, (deposed, deposed_values))),
+        StateDocument((*plan.previous_run_state.resources, (deposed, deposed_values))),
+        _refreshed((*plan.plan_time_live, (deposed, deposed_values))),
         (
             *plan.changes,
             ResourceChange(
@@ -1439,3 +1508,91 @@ def test_collector_captures_exact_native_hcl_attribute_token_ownership(tmp_path)
         (("name",), b'"la\\u006e"', True),
         (("vlan",), b"var.vlan", False),
     ]
+
+
+def _drifted_plan(*, before, refreshed, before_extra=None, change_extra=None, prior_extra=None):
+    """A refreshed plan document whose one object drifted from `before`."""
+    row = {
+        "address": "unifi_wlan.wifi",
+        "mode": "managed",
+        "type": "unifi_wlan",
+        "name": "wifi",
+    }
+    return parse_plan_document({
+        "format_version": "1.2",
+        "errored": False,
+        "prior_state": {"format_version": "1.0", "values": {"root_module": {"resources": [
+            {**row, "values": refreshed, **(prior_extra or {})},
+        ]}}},
+        "resource_changes": [{**row, "change": {
+            "actions": ["no-op"], "before": refreshed, "after": refreshed,
+            "after_unknown": {}, **(change_extra or {}),
+        }}],
+        "resource_drift": [{**row, "change": {
+            "actions": ["update"], "before": before, "after": refreshed,
+            "after_unknown": {}, **(before_extra or {}),
+        }}],
+    })
+
+
+_WLAN_SCHEMA = ProviderSchema((("unifi_wlan", _object({"block": {"attributes": {
+    "id": {"type": "string", "computed": True},
+    "name": {"type": "string", "optional": True},
+    "passphrase": {"type": "string", "optional": True},
+}}})),))
+
+
+def _wlan_observation(plan):
+    snapshot = normalize_reconcile_snapshot(
+        plan=plan,
+        schema=_WLAN_SCHEMA,
+        live=ControllerProjection((), (), "digest"),
+        module=ModuleIndex((), (), (), (), ()),
+    )
+    [observation] = snapshot.resources
+    return observation
+
+
+def test_merge_base_is_the_previous_run_and_live_is_the_refresh():
+    observation = _wlan_observation(_drifted_plan(
+        before={"id": "w", "name": "old"}, refreshed={"id": "w", "name": "new"},
+    ))
+
+    assert observation.base == _object({"id": "w", "name": "old"})
+    assert observation.live == _object({"id": "w", "name": "new"})
+    assert observation.desired == _object({"id": "w", "name": "new"})
+
+
+def test_a_secret_only_the_previous_run_marked_is_still_withheld():
+    observation = _wlan_observation(_drifted_plan(
+        before={"id": "w", "name": "wifi", "passphrase": "synthetic-old"},
+        refreshed={"id": "w", "name": "wifi", "passphrase": "synthetic-new"},
+        before_extra={"before_sensitive": {"passphrase": True}},
+    ))
+
+    assert [fact.path for fact in observation.secret_changes] == [("passphrase",)]
+    assert "synthetic" not in repr(observation.base)
+    assert "synthetic" not in repr(observation.live)
+
+
+def test_provider_identities_name_the_object_when_both_sides_carry_one():
+    # Neither value has an `id`, so only the identities can show the move.
+    observation = _wlan_observation(_drifted_plan(
+        before={"name": "wifi"},
+        refreshed={"name": "wifi"},
+        before_extra={"before_identity": {"id": "old"}, "after_identity": {"id": "new"}},
+        prior_extra={"identity": {"id": "new"}},
+    ))
+
+    assert observation.base_id is not None
+    assert observation.base_id != observation.live_id
+
+
+def test_one_sided_identity_falls_back_to_the_id_attribute_on_both_sides():
+    observation = _wlan_observation(_drifted_plan(
+        before={"id": "same", "name": "old"},
+        refreshed={"id": "same", "name": "new"},
+        prior_extra={"identity": {"id": "same"}},
+    ))
+
+    assert (observation.base_id, observation.live_id) == ("same", "same")

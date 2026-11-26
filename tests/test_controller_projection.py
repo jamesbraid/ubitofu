@@ -58,6 +58,7 @@ def _fixture(spec, *, raw_extra=None, provider_extra=None, schema_extra=None):
     plan = PlanDocument(
         (1, 0),
         StateDocument(((address, _object(provider_values)),)),
+        StateDocument(((address, _object(provider_values)),)),
         (change,),
         ((address, change.before),),
     )
@@ -92,6 +93,7 @@ def _candidate_plan(*rows):
     )
     return PlanDocument(
         (1, 0),
+        StateDocument(tuple(rows)),
         StateDocument(tuple(rows)),
         changes,
         tuple(rows),
@@ -359,7 +361,13 @@ def test_matched_resource_compares_the_provider_read_not_the_raw_record():
 def test_matched_resource_without_a_plan_time_read_is_stale():
     spec = MANIFEST[0]
     plan, controller, schema = _fixture(spec)
-    plan = PlanDocument(plan.format_version, plan.prior_state, plan.changes, ())
+    plan = PlanDocument(
+        plan.format_version,
+        plan.previous_run_state,
+        plan.refreshed_state,
+        plan.changes,
+        (),
+    )
 
     projection = project_controller_snapshot(plan=plan, controller=controller, schema=schema)
 
@@ -375,7 +383,8 @@ def _two_resource_fixture(first_spec, second_spec):
     plan_b, controller_b, schema_b = _fixture(second_spec)
     plan = PlanDocument(
         (1, 0),
-        StateDocument((*plan_a.prior_state.resources, *plan_b.prior_state.resources)),
+        StateDocument((*plan_a.refreshed_state.resources, *plan_b.refreshed_state.resources)),
+        StateDocument((*plan_a.refreshed_state.resources, *plan_b.refreshed_state.resources)),
         (*plan_a.changes, *plan_b.changes),
         (*plan_a.plan_time_live, *plan_b.plan_time_live),
     )
@@ -394,7 +403,8 @@ def test_a_stale_record_does_not_stop_later_records_from_projecting():
     first_address = plan.changes[0].address
     plan = PlanDocument(
         plan.format_version,
-        plan.prior_state,
+        plan.previous_run_state,
+        plan.refreshed_state,
         plan.changes,
         tuple(item for item in plan.plan_time_live if item[0] != first_address),
     )
@@ -436,7 +446,8 @@ def test_an_unprojectable_plan_time_read_blocks_its_own_address_only():
     )
     plan = PlanDocument(
         plan.format_version,
-        plan.prior_state,
+        plan.previous_run_state,
+        plan.refreshed_state,
         plan.changes,
         tuple(
             (address, broken_read if address == first_address else live)
@@ -471,7 +482,11 @@ def test_managed_path_absent_from_the_provider_read_is_incomparable():
     address = plan.changes[0].address
     read_without_vlan = _object({"id": "synthetic-id", "name": "synthetic"})
     plan = PlanDocument(
-        plan.format_version, plan.prior_state, plan.changes, ((address, read_without_vlan),)
+        plan.format_version,
+        plan.previous_run_state,
+        plan.refreshed_state,
+        plan.changes,
+        ((address, read_without_vlan),),
     )
 
     projection = project_controller_snapshot(plan=plan, controller=controller, schema=schema)
@@ -487,6 +502,7 @@ def test_controller_only_record_gets_deterministic_unreserved_synthetic_address(
     existing = _object({"id": "existing-id", "name": "existing"})
     plan = PlanDocument(
         (1, 0),
+        StateDocument(((existing_address, existing),)),
         StateDocument(((existing_address, existing),)),
         (ResourceChange(
             existing_address, ActionVector.NOOP, existing, existing, _object({})
@@ -541,7 +557,7 @@ def _project_controller_only(
     name_hint="new resource",
 ):
     return project_controller_snapshot(
-        plan=PlanDocument((1, 0), StateDocument(()), (), ()),
+        plan=PlanDocument((1, 0), StateDocument(()), StateDocument(()), (), ()),
         controller=ControllerSnapshot(
             (
                 ControllerRecord(
@@ -586,6 +602,7 @@ def test_controller_only_blocker_does_not_contaminate_clean_managed_absence():
     plan = PlanDocument(
         (1, 0),
         StateDocument(((deleted, deleted_values),)),
+        StateDocument(()),
         (
             ResourceChange(
                 deleted,
@@ -910,7 +927,7 @@ def test_matched_schema_failure_is_blocked_at_candidate_address(schema_case):
 def test_unmatched_schema_failure_remains_projection_wide():
     spec = MANIFEST[0]
     _, controller, _ = _fixture(spec)
-    empty_plan = PlanDocument((1, 0), StateDocument(()), (), ())
+    empty_plan = PlanDocument((1, 0), StateDocument(()), StateDocument(()), (), ())
 
     projection = project_controller_snapshot(
         plan=empty_plan,
@@ -1011,7 +1028,8 @@ def test_projection_is_deterministic_and_input_order_independent():
     plan_b, controller_b, schema_b = _fixture(second, raw_extra={"purpose": "wan"})
     plan = PlanDocument(
         (1, 0),
-        StateDocument((*plan_b.prior_state.resources, *plan_a.prior_state.resources)),
+        StateDocument((*plan_b.refreshed_state.resources, *plan_a.refreshed_state.resources)),
+        StateDocument((*plan_b.refreshed_state.resources, *plan_a.refreshed_state.resources)),
         (*plan_b.changes, *plan_a.changes),
         (*plan_b.plan_time_live, *plan_a.plan_time_live),
     )
@@ -1026,7 +1044,8 @@ def test_projection_is_deterministic_and_input_order_independent():
     right = project_controller_snapshot(
         plan=PlanDocument(
             plan.format_version,
-            StateDocument(tuple(reversed(plan.prior_state.resources))),
+            StateDocument(tuple(reversed(plan.refreshed_state.resources))),
+            StateDocument(tuple(reversed(plan.refreshed_state.resources))),
             tuple(reversed(plan.changes)),
             tuple(reversed(plan.plan_time_live)),
         ),

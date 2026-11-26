@@ -57,6 +57,7 @@ def project_controller_snapshot(
     schema_by_type = dict(schema.resources)
     candidates = _candidate_values(plan)
     plan_time_live = dict(plan.plan_time_live)
+    identity_values = _identity_values(plan)
     matches: dict[tuple[str, str], list[tuple[OpenTofuAddress, FrozenObject]]] = {}
     projection_blockers: set[ReasonCode] = set()
     projected_by_address: dict[OpenTofuAddress, ProjectedControllerResource] = {}
@@ -83,7 +84,7 @@ def project_controller_snapshot(
             continue
         try:
             spec = spec_for_type(address.resource_type)
-            identity = _provider_identity(spec, values)
+            identity = _provider_identity(spec, identity_values.get(address, values))
         except (KeyError, ValueError):
             _add_projected(
                 projected_by_address,
@@ -350,13 +351,27 @@ def _candidate_values(
     plan: PlanDocument,
 ) -> dict[OpenTofuAddress, FrozenObject]:
     candidates = {
-        address: values for address, values in plan.prior_state.resources
+        address: values for address, values in plan.previous_run_state.resources
     }
     for change in plan.changes:
         value = change.after or change.before
         if value is not None:
             candidates[change.address] = value
     return candidates
+
+
+def _identity_values(plan: PlanDocument) -> dict[OpenTofuAddress, FrozenObject]:
+    """The values that say which controller object each address points at.
+
+    The refresh read names the object the controller holds now. An address the
+    refresh found gone keeps the id the previous run recorded, so its absence
+    is checked against that id: the planned create it now carries has no id.
+    """
+    identities = dict(plan.previous_run_state.resources)
+    identities.update(
+        (address, value) for address, value in plan.plan_time_live if value is not None
+    )
+    return identities
 
 
 def _provider_identity(spec: ResourceSpec, values: FrozenObject) -> str | None:
