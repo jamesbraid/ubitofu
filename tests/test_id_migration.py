@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path, PurePosixPath
 
@@ -229,6 +230,22 @@ def test_json_sources_are_reported_but_never_edited(tmp_path: Path) -> None:
         ("unmapped_object_id", "a50000000000000000000009"),
     ]
     assert plan.not_found == ()
+
+
+def test_json_findings_follow_list_positions_numerically(tmp_path: Path) -> None:
+    """Catches reporting position 10 of a long id list before position 2."""
+    ids = [f"a2{position:022d}" for position in range(12)]
+    module = _module(
+        tmp_path,
+        json.dumps({"resource": {"unifi_x": {"a": {"network_ids": ids}}}}).encode(),
+        name="legacy.tf.json",
+    )
+    plan = plan_id_migration(module, {ABSENT: LiteralReplacement(_uuid("f9"))})
+
+    assert [item.attribute_path for item in plan.findings] == [
+        ("network_ids", position) for position in range(12)
+    ]
+    assert [item.value for item in plan.findings] == ids
 
 
 @pytest.mark.parametrize(

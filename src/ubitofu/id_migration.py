@@ -231,17 +231,7 @@ def plan_id_migration(
     return IdMigrationPlan(
         module=module,
         rewrites=checked,
-        findings=tuple(
-            sorted(
-                findings,
-                key=lambda item: (
-                    item.source_path,
-                    -1 if item.span is None else item.span.start,
-                    item.owner,
-                    tuple(str(part) for part in item.attribute_path),
-                ),
-            )
-        ),
+        findings=tuple(sorted(findings, key=_finding_order)),
         not_found=tuple(sorted(set(mapping).difference(seen))),
         candidates=candidates,
     )
@@ -604,6 +594,14 @@ def _finding(
         occurrence.attribute_path,
         value,
     )
+
+
+def _finding_order(item: IdFinding) -> tuple[PurePosixPath, int, str]:
+    # Native findings never share a start. JSON ones have no span, but the
+    # walk already visits them in key and list-position order, and the sort
+    # is stable, so the attribute path needs no key of its own.
+    start = -1 if item.span is None else item.span.start
+    return item.source_path, start, item.owner
 
 
 def _escaped(content: bytes) -> bool:
