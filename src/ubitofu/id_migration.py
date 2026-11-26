@@ -1,0 +1,599 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James Braid
+"""Rewrite committed object ids when the controller re-homes objects to new ids.
+
+UniFi Network 11 replaces 24-hex object ids with UUIDs, and the old ids stop
+resolving for many object types. Committed HCL carries them in import block
+ids and in literal references inside resource and data blocks. Planning here
+is pure over a ModuleIndex: it anchors one byte patch per id occurrence and
+reports everything it found but would not touch, so the caller can decide
+what to do about stale references. Committing reuses the recoverable file
+transaction.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import PurePosixPath
+from typing import Literal, TypeAlias
+
+from .errors import UbitofuError
+from .file_metadata import inspect_file_metadata, require_supported_metadata
+from .file_transaction import prepare_transaction
+from .hcl_index import ByteSpan, StringLiteralSpan, index_hcl
+from .hcl_patches import BytePatch, apply_patches
+from .module_index import (
+    IndexedImport,
+    IndexedSource,
+    ModuleIndex,
+    _address,
+    reindex_module,
+)
+from .reconcile_model import FileIdentity
+from .reconcile_renderer import ProposedFile
+from .runtime import RuntimeSession
+from .values import FrozenObject, FrozenValue
+
+_OBJECT_ID = re.compile(r"[0-9a-fA-F]{24}")
+# New ids are spliced into quoted literals byte for byte, so they must need no
+# HCL escaping, and must not contain the composite import id separator.
+_NEW_ID = re.compile(r"[0-9A-Za-z_-]+")
+_IMPORT_SEPARATOR = ":"
+# Ids in these positions have no resource address to check a reference
+# against, so their existence is reported as unknown rather than dangling.
+_UNCHECKED_ROOTS = frozenset(
+    {"var", "local", "module", "each", "count", "path", "terraform", "self"}
+)
+
+
+@dataclass(frozen=True)
+class LiteralReplacement:
+    """Replace the old id with a new id string wherever it appears."""
+
+    new_id: str
+
+
+@dataclass(frozen=True)
+class ReferenceReplacement:
+    """Replace each whole literal holding the old id with a reference expression.
+
+    Import block ids must stay literal, so an old id that is also an import id
+    needs ``import_id``: the literal id the import block takes instead.
+    """
+
+    expression: str
+    import_id: str | None = None
+
+
+IdReplacement: TypeAlias = LiteralReplacement | ReferenceReplacement
+
+FindingReason: TypeAlias = Literal[
+    "unmapped_object_id",
+    "json_source_read_only",
+    "outside_resource_or_data",
+    "nonstructural_expression",
+    "escaped_literal",
+]
+
+
+@dataclass(frozen=True)
+class IdRewrite:
+    """One anchored id replacement in an editable native source.
+
+    ``owner`` is the resource or data address the literal sits in, or the
+    ``to`` address of an import block. ``reference_target`` is the address a
+    reference replacement points at; ``target_exists`` is None when that
+    address is not a resource or data block, so it cannot be checked.
+    """
+
+    source_path: PurePosixPath
+    span: ByteSpan
+    line: int
+    kind: Literal["import_id", "literal", "reference"]
+    owner: str
+    attribute_path: tuple[str | int, ...]
+    old_id: str
+    replacement: str
+    reference_target: str | None = None
+    target_exists: bool | None = None
+
+
+@dataclass(frozen=True)
+class IdFinding:
+    """An id-shaped value the plan saw but deliberately did not rewrite.
+
+    JSON sources have no byte spans in the module index, so their findings
+    carry the JSON value path instead and leave ``span`` and ``line`` unset.
+    """
+
+    source_path: PurePosixPath
+    span: ByteSpan | None
+    line: int | None
+    reason: FindingReason
+    owner: str
+    attribute_path: tuple[str | int, ...]
+    value: str
+
+
+@dataclass(frozen=True)
+class IdMigrationPlan:
+    """Every rewrite and finding for one map, plus the complete changed sources.
+
+    ``not_found`` lists the old ids that appear nowhere in the module, neither
+    rewritten nor reported as a finding.
+    """
+
+    module: ModuleIndex
+    rewrites: tuple[IdRewrite, ...]
+    findings: tuple[IdFinding, ...]
+    not_found: tuple[str, ...]
+    candidates: tuple[tuple[PurePosixPath, bytes], ...]
+
+
+@dataclass(frozen=True)
+class _Reference:
+    expression: str
+    target: str
+    checked: bool
+
+
+@dataclass(frozen=True)
+class _Occurrence:
+    source: IndexedSource
+    literal: StringLiteralSpan
+    owner: str
+    kind: Literal["import", "attribute", "other"]
+    attribute_path: tuple[str | int, ...]
+
+
+def plan_id_migration(
+    module: ModuleIndex, mapping: Mapping[str, IdReplacement]
+) -> IdMigrationPlan:
+    """Plan every id rewrite for *mapping* without reading or writing files."""
+    references = _validate_mapping(module, mapping)
+    rewrites: list[IdRewrite] = []
+    findings: list[IdFinding] = []
+    patches: dict[PurePosixPath, list[BytePatch]] = {}
+    for source in module.sources:
+        if not source.active:
+            continue
+        if source.hcl is None:
+            if source.json_value is not None:
+                findings.extend(_json_findings(source, mapping))
+            continue
+        for occurrence in _native_occurrences(module, source):
+            _plan_occurrence(occurrence, mapping, references, rewrites, findings, patches)
+
+    sources = {source.relative_path: source.source for source in module.sources}
+    candidates = tuple(
+        (path, apply_patches(sources[path], file_patches))
+        for path, file_patches in sorted(patches.items())
+    )
+    # A rewrite that breaks parsing or module structure must never reach a
+    # transaction, and only the rewritten module says whether a reference
+    # replacement now points at a real block.
+    rewritten = reindex_module(module, candidates)
+    addresses = _block_addresses(rewritten)
+    checked = tuple(
+        rewrite
+        if rewrite.target_exists is None
+        else replace(rewrite, target_exists=rewrite.reference_target in addresses)
+        for rewrite in sorted(rewrites, key=lambda item: (item.source_path, item.span))
+    )
+    seen = {rewrite.old_id for rewrite in rewrites}
+    seen.update(finding.value for finding in findings if finding.value in mapping)
+    return IdMigrationPlan(
+        module=module,
+        rewrites=checked,
+        findings=tuple(
+            sorted(
+                findings,
+                key=lambda item: (
+                    item.source_path,
+                    -1 if item.span is None else item.span.start,
+                    item.owner,
+                    tuple(str(part) for part in item.attribute_path),
+                ),
+            )
+        ),
+        not_found=tuple(sorted(set(mapping).difference(seen))),
+        candidates=candidates,
+    )
+
+
+def proposed_id_migration_files(
+    plan: IdMigrationPlan, identities: tuple[FileIdentity, ...]
+) -> tuple[ProposedFile, ...]:
+    """Bind each changed candidate to the identity of the source it replaces."""
+    by_path = {identity.relative_path: identity for identity in identities}
+    originals = {source.relative_path: source.source for source in plan.module.sources}
+    files: list[ProposedFile] = []
+    for path, candidate in plan.candidates:
+        identity = by_path.get(path)
+        original = originals[path]
+        if (
+            identity is None
+            or identity.size != len(original)
+            or identity.sha256 != hashlib.sha256(original).hexdigest()
+        ):
+            raise ValueError("id migration source identity is stale")
+        files.append(
+            ProposedFile(
+                relative_path=path,
+                original=identity,
+                candidate=candidate,
+                candidate_sha256=hashlib.sha256(candidate).hexdigest(),
+                mode=identity.mode,
+            )
+        )
+    return tuple(files)
+
+
+def commit_id_migration(*, session: RuntimeSession, plan: IdMigrationPlan) -> None:
+    """Install every rewritten source in one recoverable transaction."""
+    if not plan.candidates:
+        return
+    worktree_uid = session.workdir.stat().st_uid
+    identities = tuple(
+        require_supported_metadata(
+            inspect_file_metadata(session.workdir / path, relative_path=path),
+            worktree_uid=worktree_uid,
+        )
+        for path, _ in plan.candidates
+    )
+    try:
+        files = proposed_id_migration_files(plan, identities)
+    except ValueError as error:
+        raise UbitofuError("transaction source identity is stale") from error
+    prepare_transaction(workdir=session.workdir, files=files).commit()
+
+
+def _validate_mapping(
+    module: ModuleIndex, mapping: Mapping[str, IdReplacement]
+) -> dict[str, _Reference]:
+    references: dict[str, _Reference] = {}
+    new_ids: dict[str, str] = {}
+    expressions: dict[str, str] = {}
+    for old_id, replacement in mapping.items():
+        if not _OBJECT_ID.fullmatch(old_id):
+            raise ValueError(f"old id is not a 24-hex object id: {old_id!r}")
+        if isinstance(replacement, LiteralReplacement):
+            literal: str | None = replacement.new_id
+        elif isinstance(replacement, ReferenceReplacement):
+            literal = replacement.import_id
+            if replacement.expression in expressions:
+                raise ValueError(
+                    f"old ids {expressions[replacement.expression]} and {old_id} "
+                    "map to the same reference"
+                )
+            expressions[replacement.expression] = old_id
+            references[old_id] = _parse_reference(replacement.expression)
+        else:
+            raise ValueError(f"unsupported replacement for {old_id}")
+        if literal is None:
+            continue
+        if not _NEW_ID.fullmatch(literal):
+            raise ValueError(f"new id for {old_id} is empty or not a plain id: {literal!r}")
+        if literal == old_id:
+            raise ValueError(f"old id {old_id} maps to itself")
+        if literal in new_ids:
+            raise ValueError(f"old ids {new_ids[literal]} and {old_id} map to the same new id")
+        new_ids[literal] = old_id
+    # A chained or cyclic map has no single correct answer: the result would
+    # depend on whether an id is rewritten before or after it is produced.
+    chained = sorted(set(mapping).intersection(new_ids))
+    if chained:
+        raise ValueError(f"id is both an old and a new id: {chained[0]}")
+    owners = _import_object_ids(module.imports)
+    for new_id, old_id in sorted(new_ids.items()):
+        old_owners = owners.get(old_id, frozenset())
+        conflicting = owners.get(new_id, frozenset()).difference(old_owners)
+        if old_owners and conflicting:
+            raise ValueError(
+                f"new id {new_id} already belongs to {min(conflicting)}, not the "
+                f"object at {min(old_owners)}"
+            )
+    return references
+
+
+def _parse_reference(expression: str) -> _Reference:
+    if not expression or expression != expression.strip() or "\n" in expression:
+        raise ValueError(f"reference expression is not one line: {expression!r}")
+    prefix = b'resource "x" "x" {\n  value = '
+    source = prefix + expression.encode("utf-8") + b"\n}\n"
+    try:
+        index = index_hcl(path=PurePosixPath("reference.tf"), source=source)
+    except ValueError as error:
+        raise ValueError(f"reference expression does not parse: {expression!r}") from error
+    whole = ByteSpan(len(prefix), len(source) - 3)
+    if (
+        len(index.attributes) != 1
+        or index.attributes[0].expression != whole
+        or len(index.references) != 1
+        or index.references[0].expression != whole
+    ):
+        raise ValueError(f"replacement expression is not a plain reference: {expression!r}")
+    traversal = index.references[0].traversal
+    if traversal[0] in _UNCHECKED_ROOTS:
+        return _Reference(expression, _address(traversal), checked=False)
+    width = 3 if traversal[0] == "data" else 2
+    if len(traversal) <= width or not all(isinstance(part, str) for part in traversal[:width]):
+        raise ValueError(f"reference does not name a block attribute: {expression!r}")
+    return _Reference(expression, ".".join(str(part) for part in traversal[:width]), checked=True)
+
+
+def _import_object_ids(imports: tuple[IndexedImport, ...]) -> dict[str, frozenset[str]]:
+    # The last component is the object's own id; leading components such as
+    # the site or a WireGuard peer's network belong to other objects.
+    owners: dict[str, set[str]] = {}
+    for item in imports:
+        owners.setdefault(item.import_id.split(_IMPORT_SEPARATOR)[-1], set()).add(item.address)
+    return {object_id: frozenset(addresses) for object_id, addresses in owners.items()}
+
+
+def _native_occurrences(module: ModuleIndex, source: IndexedSource) -> list[_Occurrence]:
+    assert source.hcl is not None
+    imports = [
+        item
+        for item in module.imports
+        if item.source_path == source.relative_path and item.block is not None
+    ]
+    occurrences: list[_Occurrence] = []
+    for literal in source.hcl.strings:
+        block, name = literal.attribute
+        chain = (*block.parents, (block.kind, block.labels))
+        top_kind, top_labels = chain[0]
+        nested: list[str | int] = []
+        for nested_kind, nested_labels in chain[1:]:
+            nested.extend((nested_kind, *nested_labels))
+        path = (*nested, name, *literal.value_path)
+        if top_kind == "import" and len(chain) == 1 and name == "id":
+            owner = next(
+                (
+                    item.address
+                    for item in imports
+                    if item.block is not None
+                    and item.block.whole.start <= literal.whole.start
+                    and literal.whole.end <= item.block.whole.end
+                ),
+                None,
+            )
+            if owner is not None and literal.structural and literal.value_path == ():
+                occurrences.append(_Occurrence(source, literal, owner, "import", path))
+                continue
+        owner_address = _owner_address(top_kind, top_labels)
+        position: Literal["attribute", "other"] = (
+            "attribute" if top_kind in {"resource", "data"} and len(top_labels) == 2 else "other"
+        )
+        occurrences.append(_Occurrence(source, literal, owner_address, position, path))
+    return occurrences
+
+
+def _plan_occurrence(
+    occurrence: _Occurrence,
+    mapping: Mapping[str, IdReplacement],
+    references: Mapping[str, _Reference],
+    rewrites: list[IdRewrite],
+    findings: list[IdFinding],
+    patches: dict[PurePosixPath, list[BytePatch]],
+) -> None:
+    source = occurrence.source.source
+    literal = occurrence.literal
+    content = source[literal.content.start : literal.content.end]
+    path = occurrence.source.relative_path
+    if _escaped(content):
+        value = _decode_escaped(content)
+        components = value.split(_IMPORT_SEPARATOR) if occurrence.kind == "import" else [value]
+        if any(component in mapping for component in components):
+            findings.append(_finding(occurrence, "escaped_literal", value))
+        elif any(_OBJECT_ID.fullmatch(component) for component in components):
+            findings.append(_finding(occurrence, "unmapped_object_id", value))
+        return
+    text = content.decode("utf-8")
+    if occurrence.kind == "import":
+        offset = literal.content.start
+        for component in text.split(_IMPORT_SEPARATOR):
+            span = ByteSpan(offset, offset + len(component))
+            offset = span.end + 1
+            replacement = mapping.get(component)
+            if replacement is None:
+                if _OBJECT_ID.fullmatch(component):
+                    findings.append(
+                        _finding(occurrence, "unmapped_object_id", component, span)
+                    )
+                continue
+            new_id = (
+                replacement.new_id
+                if isinstance(replacement, LiteralReplacement)
+                else replacement.import_id
+            )
+            if new_id is None:
+                raise ValueError(
+                    f"import id for {occurrence.owner} must stay literal: map {component} "
+                    "to a reference with an import_id"
+                )
+            rewrites.append(
+                IdRewrite(
+                    path,
+                    span,
+                    _line(source, span.start),
+                    "import_id",
+                    occurrence.owner,
+                    occurrence.attribute_path,
+                    component,
+                    new_id,
+                )
+            )
+            patches.setdefault(path, []).append(
+                BytePatch(span, component.encode(), new_id.encode(), "rewrite import id")
+            )
+        return
+    replacement = mapping.get(text)
+    if replacement is None:
+        if _OBJECT_ID.fullmatch(text):
+            findings.append(_finding(occurrence, "unmapped_object_id", text))
+        return
+    if occurrence.kind == "other":
+        findings.append(_finding(occurrence, "outside_resource_or_data", text))
+        return
+    if not occurrence.literal.structural:
+        findings.append(_finding(occurrence, "nonstructural_expression", text))
+        return
+    if isinstance(replacement, LiteralReplacement):
+        span = literal.content
+        rewrite = IdRewrite(
+            path,
+            span,
+            _line(source, span.start),
+            "literal",
+            occurrence.owner,
+            occurrence.attribute_path,
+            text,
+            replacement.new_id,
+        )
+        expected = content
+    else:
+        reference = references[text]
+        if reference.target == occurrence.owner:
+            raise ValueError(f"{occurrence.owner} would reference itself in place of {text}")
+        span = literal.whole
+        rewrite = IdRewrite(
+            path,
+            span,
+            _line(source, span.start),
+            "reference",
+            occurrence.owner,
+            occurrence.attribute_path,
+            text,
+            reference.expression,
+            reference.target,
+            False if reference.checked else None,
+        )
+        expected = source[span.start : span.end]
+    rewrites.append(rewrite)
+    patches.setdefault(path, []).append(
+        BytePatch(span, expected, rewrite.replacement.encode(), f"rewrite {rewrite.kind} id")
+    )
+
+
+def _json_findings(
+    source: IndexedSource, mapping: Mapping[str, IdReplacement]
+) -> list[IdFinding]:
+    assert source.json_value is not None
+    findings: list[IdFinding] = []
+
+    def visit(value: FrozenValue, path: tuple[str | int, ...]) -> None:
+        if isinstance(value, FrozenObject):
+            for key, item in value.items:
+                if key != "//":
+                    visit(item, (*path, key))
+        elif isinstance(value, tuple):
+            for position, item in enumerate(value):
+                visit(item, (*path, position))
+        elif isinstance(value, str):
+            is_import_id = len(path) == 3 and path[0] == "import" and path[2] == "id"
+            components = value.split(_IMPORT_SEPARATOR) if is_import_id else [value]
+            for component in components:
+                if component in mapping:
+                    reason: FindingReason = "json_source_read_only"
+                elif _OBJECT_ID.fullmatch(component):
+                    reason = "unmapped_object_id"
+                else:
+                    continue
+                owner, attribute_path = _json_owner(root, path)
+                findings.append(
+                    IdFinding(
+                        source.relative_path, None, None, reason, owner, attribute_path, component
+                    )
+                )
+
+    root = source.json_value
+    visit(root, ())
+    return findings
+
+
+def _json_owner(
+    root: FrozenValue, path: tuple[str | int, ...]
+) -> tuple[str, tuple[str | int, ...]]:
+    # Name JSON findings the way native ones are named, so a caller can treat
+    # both alike; module_index has already validated the section shapes.
+    section = path[0] if path else ""
+    if section in {"resource", "data"} and len(path) > 3:
+        prefix = "" if section == "resource" else "data."
+        return f"{prefix}{path[1]}.{path[2]}", path[3:]
+    if section == "import" and len(path) > 2 and isinstance(root, FrozenObject):
+        imports = dict(root.items)["import"]
+        assert isinstance(imports, tuple) and isinstance(path[1], int)
+        block = imports[path[1]]
+        assert isinstance(block, FrozenObject)
+        return str(dict(block.items)["to"]), path[2:]
+    return ".".join(str(part) for part in path[:1]), path[1:]
+
+
+def _finding(
+    occurrence: _Occurrence,
+    reason: FindingReason,
+    value: str,
+    span: ByteSpan | None = None,
+) -> IdFinding:
+    selected = occurrence.literal.whole if span is None else span
+    return IdFinding(
+        occurrence.source.relative_path,
+        selected,
+        _line(occurrence.source.source, selected.start),
+        reason,
+        occurrence.owner,
+        occurrence.attribute_path,
+        value,
+    )
+
+
+def _escaped(content: bytes) -> bool:
+    return b"\\" in content or b"$${" in content or b"%%{" in content
+
+
+def _decode_escaped(content: bytes) -> str:
+    # Only used to decide whether an escaped literal deserves a finding, so a
+    # JSON-compatible decode of the backslash escapes is close enough.
+    try:
+        value = json.loads(b'"' + content + b'"')
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return content.decode("utf-8")
+    return str(value).replace("$${", "${").replace("%%{", "%{")
+
+
+def _block_addresses(module: ModuleIndex) -> frozenset[str]:
+    addresses = {resource.address for resource in module.resources}
+    for source in module.sources:
+        if not source.active:
+            continue
+        if source.hcl is not None:
+            addresses.update(
+                "data." + ".".join(block.key.labels)
+                for block in source.hcl.blocks
+                if not block.key.parents
+                and block.key.kind == "data"
+                and len(block.key.labels) == 2
+            )
+        elif isinstance(source.json_value, FrozenObject):
+            data = dict(source.json_value.items).get("data")
+            if isinstance(data, FrozenObject):
+                for data_type, names in data.items:
+                    if isinstance(names, FrozenObject):
+                        addresses.update(f"data.{data_type}.{name}" for name, _ in names.items)
+    return frozenset(addresses)
+
+
+def _owner_address(kind: str, labels: tuple[str, ...]) -> str:
+    if kind == "resource":
+        return ".".join(labels)
+    return ".".join((kind, *labels))
+
+
+def _line(source: bytes, offset: int) -> int:
+    return source.count(b"\n", 0, offset) + 1
+

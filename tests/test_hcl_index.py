@@ -129,4 +129,49 @@ def _all_spans(index: object) -> tuple[ByteSpan, ...]:
             for span in (attribute.whole, attribute.expression)
         )
         + tuple(reference.expression for reference in index.references)
+        + tuple(span for literal in index.strings for span in (literal.whole, literal.content))
     )
+
+
+def test_string_literals_follow_tuple_and_object_values_only() -> None:
+    """Catches treating a literal inside a call, key, or template as a plain value."""
+    source = (
+        b'resource "x" "strings" {\n'
+        b'  plain = "a"\n'
+        b'  list  = ["b", ["c"], { k = "d", "q" = "e" }]\n'
+        b'  call  = upper("f")\n'
+        b'  keyed = { "g" = 1, (var.k) = "h" }\n'
+        b'  tmpl  = "i${var.x}"\n'
+        b'  inner = "${lower("j")}"\n'
+        b"  doc   = <<EOT\nk\nEOT\n"
+        b'  num   = 1\n'
+        b"  nested {\n"
+        b'    value = "l\\"m"\n'
+        b"  }\n"
+        b"}\n"
+    )
+    index = index_hcl(path=PurePosixPath("strings.tf"), source=source)
+
+    assert [
+        (
+            item.attribute[1],
+            item.value_path,
+            item.structural,
+            source[item.whole.start : item.whole.end],
+            source[item.content.start : item.content.end],
+        )
+        for item in index.strings
+    ] == [
+        ("plain", (), True, b'"a"', b"a"),
+        ("list", (0,), True, b'"b"', b"b"),
+        ("list", (1, 0), True, b'"c"', b"c"),
+        ("list", (2, "k"), True, b'"d"', b"d"),
+        ("list", (2,), False, b'"q"', b"q"),
+        ("list", (2, "q"), True, b'"e"', b"e"),
+        ("call", (), False, b'"f"', b"f"),
+        ("keyed", (), False, b'"g"', b"g"),
+        ("keyed", (), False, b'"h"', b"h"),
+        ("inner", (), False, b'"j"', b"j"),
+        ("value", (), True, b'"l\\"m"', b'l\\"m'),
+    ]
+    assert index.strings[-1].attribute[0].kind == "nested"

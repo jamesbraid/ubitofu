@@ -1,0 +1,638 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 James Braid
+"""Tests for rewriting committed object ids to their re-homed replacements."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path, PurePosixPath
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from ubitofu.errors import UbitofuError
+from ubitofu.id_migration import (
+    IdMigrationPlan,
+    IdReplacement,
+    LiteralReplacement,
+    ReferenceReplacement,
+    commit_id_migration,
+    plan_id_migration,
+    proposed_id_migration_files,
+)
+from ubitofu.module_index import ModuleIndex, index_effective_module, reindex_module
+from ubitofu.reconcile_model import FileIdentity
+from ubitofu.runtime import runtime_session
+
+_FIXTURES = Path(__file__).parent / "fixtures" / "id_migration"
+
+ZONE_IOT = "a10000000000000000000001"
+ZONE_LAN = "a10000000000000000000002"
+NET_IOT = "a20000000000000000000001"
+NET_WG = "a20000000000000000000002"
+PEER = "a30000000000000000000001"
+GROUP = "a50000000000000000000001"
+GROUP_JSON = "a50000000000000000000002"
+ABSENT = "a90000000000000000000099"
+
+
+def _uuid(suffix: str) -> str:
+    return f"00000000-0000-4000-8000-0000000000{suffix}"
+
+
+_FIXTURE_MAP: dict[str, IdReplacement] = {
+    ZONE_IOT: ReferenceReplacement("unifi_firewall_zone.iot.id", import_id=_uuid("a1")),
+    ZONE_LAN: LiteralReplacement(_uuid("a2")),
+    NET_IOT: ReferenceReplacement("unifi_network.iot.id", import_id=_uuid("b1")),
+    NET_WG: LiteralReplacement(_uuid("b2")),
+    PEER: LiteralReplacement(_uuid("c1")),
+    GROUP: LiteralReplacement(_uuid("e1")),
+    GROUP_JSON: LiteralReplacement(_uuid("e2")),
+    ABSENT: LiteralReplacement(_uuid("f9")),
+}
+
+
+def _fixture_module(tmp_path: Path) -> ModuleIndex:
+    shutil.copy(_FIXTURES / "before.tf", tmp_path / "main.tf")
+    shutil.copy(_FIXTURES / "legacy.tf.json", tmp_path / "legacy.tf.json")
+    return index_effective_module(workdir=tmp_path)
+
+
+def _module(tmp_path: Path, source: bytes, name: str = "main.tf") -> ModuleIndex:
+    (tmp_path / name).write_bytes(source)
+    return index_effective_module(workdir=tmp_path)
+
+
+def _rewritten(plan: IdMigrationPlan, name: str = "main.tf") -> bytes:
+    return dict(plan.candidates)[PurePosixPath(name)]
+
+
+def test_fixture_rewrite_matches_golden_bytes(tmp_path: Path) -> None:
+    """Catches any byte drift outside the id literals, including comments and alignment."""
+    plan = plan_id_migration(_fixture_module(tmp_path), _FIXTURE_MAP)
+
+    assert [path for path, _ in plan.candidates] == [PurePosixPath("main.tf")]
+    assert _rewritten(plan) == (_FIXTURES / "after.tf").read_bytes()
+
+
+def test_fixture_reports_every_rewrite_with_its_location(tmp_path: Path) -> None:
+    """Catches a rewrite the caller cannot locate, attribute, or check."""
+    plan = plan_id_migration(_fixture_module(tmp_path), _FIXTURE_MAP)
+
+    assert [
+        (
+            item.line,
+            item.kind,
+            item.owner,
+            item.attribute_path,
+            item.old_id,
+            item.replacement,
+            item.reference_target,
+            item.target_exists,
+        )
+        for item in plan.rewrites
+    ] == [
+        (5, "import_id", "unifi_firewall_zone.iot", ("id",), ZONE_IOT, _uuid("a1"), None, None),
+        (10, "import_id", "unifi_firewall_zone.lan", ("id",), ZONE_LAN, _uuid("a2"), None, None),
+        (15, "import_id", "unifi_network.iot", ("id",), NET_IOT, _uuid("b1"), None, None),
+        (20, "import_id", "unifi_wireguard_peer.laptop", ("id",), NET_WG, _uuid("b2"), None, None),
+        (20, "import_id", "unifi_wireguard_peer.laptop", ("id",), PEER, _uuid("c1"), None, None),
+        (25, "import_id", "unifi_user_group.limited", ("id",), GROUP, _uuid("e1"), None, None),
+        (
+            31, "reference", "unifi_firewall_zone.iot", ("network_ids", 0), NET_IOT,
+            "unifi_network.iot.id", "unifi_network.iot", True,
+        ),
+        (
+            46, "reference", "unifi_firewall_policy.iot_to_lan", ("source", "zone_id"), ZONE_IOT,
+            "unifi_firewall_zone.iot.id", "unifi_firewall_zone.iot", True,
+        ),
+        (
+            51, "literal", "unifi_firewall_policy.iot_to_lan", ("destination", "zone_id"),
+            ZONE_LAN, _uuid("a2"), None, None,
+        ),
+        (
+            52, "reference", "unifi_firewall_policy.iot_to_lan", ("destination", "network_ids", 0),
+            NET_IOT, "unifi_network.iot.id", "unifi_network.iot", True,
+        ),
+        (62, "literal", "unifi_network.iot", ("user_group_id",), GROUP, _uuid("e1"), None, None),
+        (
+            73, "reference", "unifi_port_profile.trunk", ("native_networkconf_id",), NET_IOT,
+            "unifi_network.iot.id", "unifi_network.iot", True,
+        ),
+        (
+            78, "reference", "unifi_wlan.iot", ("network_id",), NET_IOT,
+            "unifi_network.iot.id", "unifi_network.iot", True,
+        ),
+        (79, "literal", "unifi_wlan.iot", ("user_group_id",), GROUP, _uuid("e1"), None, None),
+        (
+            85, "reference", "unifi_device.core_switch", ("mgmt_network_id",), NET_IOT,
+            "unifi_network.iot.id", "unifi_network.iot", True,
+        ),
+        (
+            89, "reference", "unifi_device.core_switch",
+            ("port_override", "native_networkconf_id"), NET_IOT,
+            "unifi_network.iot.id", "unifi_network.iot", True,
+        ),
+        (94, "literal", "data.unifi_network.default", ("id",), NET_WG, _uuid("b2"), None, None),
+    ]
+
+
+def test_rewrite_spans_select_exactly_the_replaced_bytes(tmp_path: Path) -> None:
+    """Catches a reported span that disagrees with the bytes actually replaced."""
+    module = _fixture_module(tmp_path)
+    plan = plan_id_migration(module, _FIXTURE_MAP)
+    source = (_FIXTURES / "before.tf").read_bytes()
+
+    for item in plan.rewrites:
+        selected = source[item.span.start : item.span.end]
+        if item.kind == "reference":
+            assert selected == f'"{item.old_id}"'.encode()
+        else:
+            assert selected == item.old_id.encode()
+
+
+def test_fixture_reports_stale_unrewritable_and_read_only_ids(tmp_path: Path) -> None:
+    """Catches silently skipping ids the caller still has to deal with."""
+    plan = plan_id_migration(_fixture_module(tmp_path), _FIXTURE_MAP)
+
+    assert [
+        (str(item.source_path), item.line, item.reason, item.owner, item.attribute_path, item.value)
+        for item in plan.findings
+    ] == [
+        (
+            "legacy.tf.json", None, "json_source_read_only", "unifi_user_group.legacy", ("id",),
+            GROUP_JSON,
+        ),
+        (
+            "legacy.tf.json", None, "json_source_read_only", "unifi_wlan.legacy",
+            ("network_id",), NET_IOT,
+        ),
+        (
+            "legacy.tf.json", None, "unmapped_object_id", "unifi_wlan.legacy",
+            ("user_group_id",), "a50000000000000000000009",
+        ),
+        (
+            "main.tf", 38, "unmapped_object_id", "unifi_firewall_zone.lan", ("network_ids", 0),
+            "a20000000000000000000003",
+        ),
+        (
+            "main.tf", 47, "unmapped_object_id", "unifi_firewall_policy.iot_to_lan",
+            ("source", "ip_group_id"), "a70000000000000000000001",
+        ),
+        (
+            "main.tf", 52, "unmapped_object_id", "unifi_firewall_policy.iot_to_lan",
+            ("destination", "network_ids", 1), "a20000000000000000000003",
+        ),
+        (
+            "main.tf", 80, "unmapped_object_id", "unifi_wlan.iot", ("radius_profile_id",),
+            "a60000000000000000000001",
+        ),
+        ("main.tf", 98, "outside_resource_or_data", "locals", ("iot_zone",), ZONE_IOT),
+        (
+            "main.tf", 104, "nonstructural_expression", "unifi_firewall_policy.computed",
+            ("source", "zone_id"), ZONE_IOT,
+        ),
+    ]
+    assert plan.not_found == (ABSENT,)
+
+
+def test_second_run_over_the_rewritten_module_changes_nothing(tmp_path: Path) -> None:
+    """Catches a rewrite that is not idempotent or that refuses its own output."""
+    module = _fixture_module(tmp_path)
+    first = plan_id_migration(module, _FIXTURE_MAP)
+    second = plan_id_migration(reindex_module(module, first.candidates), _FIXTURE_MAP)
+
+    assert second.rewrites == ()
+    assert second.candidates == ()
+    assert ZONE_IOT not in second.not_found  # still reported: the locals literal
+    assert {ZONE_LAN, NET_WG, PEER, ABSENT} <= set(second.not_found)
+
+
+def test_json_sources_are_reported_but_never_edited(tmp_path: Path) -> None:
+    """Catches editing a .tf.json source the rest of ubitofu treats as read only."""
+    module = _module(
+        tmp_path,
+        (_FIXTURES / "legacy.tf.json").read_bytes(),
+        name="legacy.tf.json",
+    )
+    plan = plan_id_migration(
+        module, {NET_IOT: ReferenceReplacement("unifi_network.iot.id")}
+    )
+
+    assert plan.candidates == ()
+    assert plan.rewrites == ()
+    assert [(item.reason, item.value) for item in plan.findings] == [
+        ("unmapped_object_id", "a50000000000000000000002"),
+        ("json_source_read_only", NET_IOT),
+        ("unmapped_object_id", "a50000000000000000000009"),
+    ]
+    assert plan.not_found == ()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"x{ZONE_IOT}",
+        f"{ZONE_IOT}x",
+        f"{ZONE_IOT} ",
+        f"{ZONE_IOT}{ZONE_IOT}",
+        ZONE_IOT.upper(),
+        f"{ZONE_IOT}:{ZONE_LAN}",
+    ],
+)
+def test_partial_and_composite_resource_literals_are_left_alone(
+    tmp_path: Path, value: str
+) -> None:
+    """Catches substring replacement or component splitting outside import ids."""
+    source = f'resource "unifi_x" "a" {{\n  zone_id = "{value}"\n}}\n'.encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert plan.candidates == ()
+    assert plan.rewrites == ()
+    assert plan.not_found == (ZONE_IOT,)
+
+
+@pytest.mark.parametrize(
+    ("import_id", "expected"),
+    [
+        (ZONE_IOT, _uuid("a1")),
+        (f"default:{ZONE_IOT}", f"default:{_uuid('a1')}"),
+        (f"{ZONE_IOT}:{ZONE_IOT}", f"{_uuid('a1')}:{_uuid('a1')}"),
+        (f"{ZONE_IOT}:{ZONE_LAN}", f"{_uuid('a1')}:{ZONE_LAN}"),
+        (f"{ZONE_IOT}x:default", f"{ZONE_IOT}x:default"),
+        (f"default:x{ZONE_IOT}", f"default:x{ZONE_IOT}"),
+    ],
+)
+def test_import_ids_rewrite_only_whole_components(
+    tmp_path: Path, import_id: str, expected: str
+) -> None:
+    """Catches rewriting part of a composite import id component."""
+    source = f'import {{\n  to = unifi_x.a\n  id = "{import_id}"\n}}\n'.encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    output = dict(plan.candidates).get(PurePosixPath("main.tf"), source)
+    assert output == source.replace(import_id.encode(), expected.encode())
+
+
+def test_crlf_unicode_and_comments_survive_byte_for_byte(tmp_path: Path) -> None:
+    """Catches newline normalization or offset drift after multi-byte text."""
+    source = (
+        "# zone für IoT — " + ZONE_IOT + "\r\n"
+        'resource "unifi_firewall_policy" "ü" {\r\n'
+        '  name    = "Zoné ✓"\r\n'
+        '  zone_id = "' + ZONE_IOT + '" /* ' + ZONE_IOT + " */\r\n"
+        "  // " + ZONE_IOT + "\r\n"
+        "}"
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    expected = source.replace(
+        f'"{ZONE_IOT}"'.encode(), f'"{_uuid("a1")}"'.encode()
+    )
+    assert _rewritten(plan) == expected
+    assert [item.line for item in plan.rewrites] == [4]
+
+
+def test_nested_lists_objects_and_blocks_are_rewritten_element_by_element(
+    tmp_path: Path,
+) -> None:
+    """Catches reformatting a list or object while replacing one of its elements."""
+    source = (
+        'resource "unifi_x" "a" {\n'
+        "  network_ids = [ \"" + NET_IOT + "\" ,\"" + NET_WG + "\",\n"
+        "    \"keep\", # trailing\n"
+        "  ]\n"
+        "  rules = [{ ids = [[\"" + NET_IOT + "\"]] }]\n"
+        "  outer {\n"
+        "    inner {\n"
+        "      id = \"" + NET_WG + "\"\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source),
+        {
+            NET_IOT: ReferenceReplacement("unifi_network.iot.id"),
+            NET_WG: LiteralReplacement(_uuid("b2")),
+        },
+    )
+
+    assert _rewritten(plan) == (
+        'resource "unifi_x" "a" {\n'
+        "  network_ids = [ unifi_network.iot.id ,\"" + _uuid("b2") + "\",\n"
+        "    \"keep\", # trailing\n"
+        "  ]\n"
+        "  rules = [{ ids = [[unifi_network.iot.id]] }]\n"
+        "  outer {\n"
+        "    inner {\n"
+        "      id = \"" + _uuid("b2") + "\"\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    ).encode()
+    assert [item.attribute_path for item in plan.rewrites] == [
+        ("network_ids", 0),
+        ("network_ids", 1),
+        ("rules", 0, "ids", 0, 0),
+        ("outer", "inner", "id"),
+    ]
+    assert [item.target_exists for item in plan.rewrites] == [False, None, False, None]
+
+
+def test_interpolations_heredocs_keys_and_references_are_left_alone(tmp_path: Path) -> None:
+    """Catches rewriting an id that is not a whole quoted string value."""
+    source = (
+        'resource "unifi_x" "a" {\n'
+        '  t = "${var.p}' + ZONE_IOT + '"\n'
+        '  u = "' + ZONE_IOT + '${var.s}"\n'
+        "  h = <<EOT\n" + ZONE_IOT + "\nEOT\n"
+        "  r = unifi_firewall_zone.iot.id\n"
+        '  m = { "' + ZONE_IOT + '" = true }\n'
+        '  c = var.on ? "' + ZONE_IOT + '" : null\n'
+        '  p = ("' + ZONE_IOT + '")\n'
+        "}\n"
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert plan.candidates == ()
+    assert [(item.reason, item.attribute_path) for item in plan.findings] == [
+        ("nonstructural_expression", ("m",)),
+        ("nonstructural_expression", ("c",)),
+        ("nonstructural_expression", ("p",)),
+    ]
+
+
+def test_escaped_literal_is_reported_instead_of_rewritten(tmp_path: Path) -> None:
+    """Catches splicing an id into a literal whose bytes are not its value."""
+    escaped = ZONE_IOT[:-1] + "\\u0031"
+    source = f'resource "unifi_x" "a" {{\n  zone_id = "{escaped}"\n}}\n'.encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert plan.candidates == ()
+    assert [(item.reason, item.value, item.line) for item in plan.findings] == [
+        ("escaped_literal", ZONE_IOT, 2)
+    ]
+    assert plan.not_found == ()
+
+
+def test_reference_targets_are_checked_against_the_rewritten_module(tmp_path: Path) -> None:
+    """Catches a reference replacement that silently leaves a dangling address."""
+    source = (
+        'data "unifi_firewall_zone" "internal" {\n  name = "Internal"\n}\n\n'
+        'resource "unifi_x" "a" {\n'
+        '  one   = "' + ZONE_IOT + '"\n'
+        '  two   = "' + ZONE_LAN + '"\n'
+        '  three = "' + NET_IOT + '"\n'
+        "}\n"
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source),
+        {
+            ZONE_IOT: ReferenceReplacement("data.unifi_firewall_zone.internal.id"),
+            ZONE_LAN: ReferenceReplacement("unifi_firewall_zone.missing.id"),
+            NET_IOT: ReferenceReplacement("var.network_id"),
+        },
+    )
+
+    assert [
+        (item.replacement, item.reference_target, item.target_exists) for item in plan.rewrites
+    ] == [
+        ("data.unifi_firewall_zone.internal.id", "data.unifi_firewall_zone.internal", True),
+        ("unifi_firewall_zone.missing.id", "unifi_firewall_zone.missing", False),
+        ("var.network_id", "var.network_id", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mapping", "message"),
+    [
+        ({"": LiteralReplacement(_uuid("a1"))}, "not a 24-hex object id"),
+        ({"not-an-object-id": LiteralReplacement(_uuid("a1"))}, "not a 24-hex object id"),
+        ({ZONE_IOT: LiteralReplacement("")}, "empty or not a plain id"),
+        ({ZONE_IOT: LiteralReplacement('a"b')}, "empty or not a plain id"),
+        ({ZONE_IOT: LiteralReplacement("site:x")}, "empty or not a plain id"),
+        ({ZONE_IOT: ReferenceReplacement("unifi_x.a.id", import_id="")}, "empty or not"),
+        ({ZONE_IOT: LiteralReplacement(ZONE_IOT)}, "maps to itself"),
+        (
+            {ZONE_IOT: LiteralReplacement(ZONE_LAN), ZONE_LAN: LiteralReplacement(_uuid("a2"))},
+            "both an old and a new id",
+        ),
+        (
+            {ZONE_IOT: LiteralReplacement(ZONE_LAN), ZONE_LAN: LiteralReplacement(ZONE_IOT)},
+            "both an old and a new id",
+        ),
+        (
+            {
+                ZONE_IOT: ReferenceReplacement("unifi_x.a.id", import_id=ZONE_LAN),
+                ZONE_LAN: LiteralReplacement(_uuid("a2")),
+            },
+            "both an old and a new id",
+        ),
+        (
+            {ZONE_IOT: LiteralReplacement(_uuid("a1")), ZONE_LAN: LiteralReplacement(_uuid("a1"))},
+            "map to the same new id",
+        ),
+        (
+            {
+                ZONE_IOT: ReferenceReplacement("unifi_x.a.id"),
+                ZONE_LAN: ReferenceReplacement("unifi_x.a.id"),
+            },
+            "map to the same reference",
+        ),
+        ({ZONE_IOT: ReferenceReplacement("")}, "not one line"),
+        ({ZONE_IOT: ReferenceReplacement(" unifi_x.a.id")}, "not one line"),
+        ({ZONE_IOT: ReferenceReplacement("unifi_x.a.id\n")}, "not one line"),
+        ({ZONE_IOT: ReferenceReplacement('"quoted"')}, "not a plain reference"),
+        ({ZONE_IOT: ReferenceReplacement("upper(unifi_x.a.id)")}, "not a plain reference"),
+        ({ZONE_IOT: ReferenceReplacement("unifi_x.a.id }")}, "does not parse"),
+        ({ZONE_IOT: ReferenceReplacement("unifi_x.a")}, "does not name a block attribute"),
+        ({ZONE_IOT: ReferenceReplacement("data.unifi_x.a")}, "does not name a block attribute"),
+    ],
+)
+def test_invalid_maps_are_rejected_before_planning(
+    tmp_path: Path, mapping: dict[str, IdReplacement], message: str
+) -> None:
+    """Catches a map whose result depends on rewrite order or cannot be spliced safely."""
+    module = _module(tmp_path, b'resource "unifi_x" "a" {\n  name = "a"\n}\n')
+    with pytest.raises(ValueError, match=message):
+        plan_id_migration(module, mapping)
+
+
+def test_new_id_owned_by_a_different_imported_object_is_rejected(tmp_path: Path) -> None:
+    """Catches merging two imported objects onto one id."""
+    source = (
+        f'import {{\n  to = unifi_x.a\n  id = "{ZONE_IOT}"\n}}\n\n'
+        f'import {{\n  to = unifi_x.b\n  id = "default:{_uuid("a1")}"\n}}\n'
+    ).encode()
+    module = _module(tmp_path, source)
+
+    with pytest.raises(ValueError, match="already belongs to unifi_x.b"):
+        plan_id_migration(module, {ZONE_IOT: LiteralReplacement(_uuid("a1"))})
+
+
+def test_new_id_already_present_without_the_old_id_is_accepted(tmp_path: Path) -> None:
+    """Catches refusing a map whose objects were already migrated."""
+    source = f'import {{\n  to = unifi_x.a\n  id = "{_uuid("a1")}"\n}}\n'.encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert plan.candidates == ()
+    assert plan.not_found == (ZONE_IOT,)
+
+
+def test_reference_replacement_for_an_import_id_needs_a_literal(tmp_path: Path) -> None:
+    """Catches writing an expression into an import id, which must stay literal."""
+    source = f'import {{\n  to = unifi_x.a\n  id = "default:{ZONE_IOT}"\n}}\n'.encode()
+    module = _module(tmp_path, source)
+
+    with pytest.raises(ValueError, match="import id for unifi_x.a must stay literal"):
+        plan_id_migration(module, {ZONE_IOT: ReferenceReplacement("unifi_x.a.id")})
+
+
+def test_reference_to_the_owning_block_is_rejected(tmp_path: Path) -> None:
+    """Catches producing a self-referential resource OpenTofu refuses to plan."""
+    source = f'resource "unifi_x" "a" {{\n  parent_id = "{ZONE_IOT}"\n}}\n'.encode()
+    module = _module(tmp_path, source)
+
+    with pytest.raises(ValueError, match="unifi_x.a would reference itself"):
+        plan_id_migration(module, {ZONE_IOT: ReferenceReplacement("unifi_x.a.id")})
+
+
+def test_inactive_sources_are_neither_rewritten_nor_reported(tmp_path: Path) -> None:
+    """Catches editing a .tf file that a same-named .tofu file shadows."""
+    source = f'resource "unifi_x" "a" {{\n  zone_id = "{ZONE_IOT}"\n}}\n'.encode()
+    (tmp_path / "main.tf").write_bytes(source)
+    module = _module(tmp_path, b'resource "unifi_x" "a" {\n  name = "a"\n}\n', "main.tofu")
+    plan = plan_id_migration(module, {ZONE_IOT: LiteralReplacement(_uuid("a1"))})
+
+    assert plan.candidates == ()
+    assert plan.findings == ()
+    assert plan.not_found == (ZONE_IOT,)
+
+
+def test_commit_installs_the_planned_candidates(tmp_path: Path) -> None:
+    """Catches a commit that writes something other than the reviewed plan."""
+    module = _fixture_module(tmp_path)
+    plan = plan_id_migration(module, _FIXTURE_MAP)
+    json_before = (tmp_path / "legacy.tf.json").read_bytes()
+
+    with runtime_session(tmp_path) as session:
+        commit_id_migration(session=session, plan=plan)
+
+    assert (tmp_path / "main.tf").read_bytes() == (_FIXTURES / "after.tf").read_bytes()
+    assert (tmp_path / "legacy.tf.json").read_bytes() == json_before
+
+
+def test_commit_refuses_a_source_changed_after_planning(tmp_path: Path) -> None:
+    """Catches overwriting an operator's edit made between plan and commit."""
+    module = _fixture_module(tmp_path)
+    plan = plan_id_migration(module, _FIXTURE_MAP)
+    edited = (tmp_path / "main.tf").read_bytes() + b"# edited\n"
+    (tmp_path / "main.tf").write_bytes(edited)
+
+    with runtime_session(tmp_path) as session, pytest.raises(UbitofuError):
+        commit_id_migration(session=session, plan=plan)
+
+    assert (tmp_path / "main.tf").read_bytes() == edited
+
+
+def test_proposed_files_require_an_identity_matching_the_planned_source(
+    tmp_path: Path,
+) -> None:
+    """Catches binding a candidate to an identity captured from different bytes."""
+    plan = plan_id_migration(_fixture_module(tmp_path), _FIXTURE_MAP)
+    stale = FileIdentity(PurePosixPath("main.tf"), 1, 2, 0o100644, 3, 4, 5, 6, "0" * 64)
+
+    with pytest.raises(ValueError, match="stale"):
+        proposed_id_migration_files(plan, (stale,))
+    with pytest.raises(ValueError, match="stale"):
+        proposed_id_migration_files(plan, ())
+
+
+def test_empty_plan_commits_nothing(tmp_path: Path) -> None:
+    """Catches opening a transaction when no source changes."""
+    module = _module(tmp_path, b'resource "unifi_x" "a" {\n  name = "a"\n}\n')
+    plan = plan_id_migration(module, {ZONE_IOT: LiteralReplacement(_uuid("a1"))})
+
+    with runtime_session(tmp_path) as session:
+        commit_id_migration(session=session, plan=plan)
+
+    assert not (tmp_path / ".ubitofu" / "transactions").exists()
+
+
+_MAPPED = (ZONE_IOT, ZONE_LAN, NET_IOT)
+_PROPERTY_MAP: dict[str, IdReplacement] = {
+    ZONE_IOT: LiteralReplacement(_uuid("a1")),
+    ZONE_LAN: ReferenceReplacement("unifi_firewall_zone.lan.id"),
+    NET_IOT: LiteralReplacement(_uuid("b1")),
+}
+_value = st.one_of(
+    st.sampled_from(_MAPPED).map(lambda item: f'"{item}"'),
+    st.sampled_from(_MAPPED).map(lambda item: f'"x{item}"'),
+    st.sampled_from(_MAPPED).map(lambda item: f'"${{var.p}}{item}"'),
+    st.just('"a20000000000000000000003"'),
+    st.text(alphabet="abc -_", max_size=6).map(lambda item: f'"{item}"'),
+    st.just("unifi_network.guest.id"),
+)
+_spacing = st.sampled_from([" ", "  ", "\t"])
+_trailer = st.sampled_from(["", " # " + ZONE_IOT, " // note", " /* " + ZONE_LAN + " */"])
+_newline = st.sampled_from(["\n", "\r\n"])
+
+
+@st.composite
+def _documents(draw: st.DrawFn) -> bytes:
+    newline = draw(_newline)
+    lines = ['resource "unifi_x" "a" {']
+    for position in range(draw(st.integers(min_value=1, max_value=6))):
+        if draw(st.booleans()):
+            items = draw(st.lists(_value, max_size=4))
+            separator = "," + draw(_spacing)
+            expression = "[" + separator.join(items) + "]"
+        else:
+            expression = draw(_value)
+        lines.append(f"  v{position}{draw(_spacing)}={draw(_spacing)}{expression}{draw(_trailer)}")
+    lines.append("}")
+    if draw(st.booleans()):
+        # Only literal replacements may reach an import id.
+        imported = draw(st.sampled_from((ZONE_IOT, NET_IOT)))
+        lines.extend(["import {", "  to = unifi_x.a", f'  id = "default:{imported}"', "}"])
+    return (newline.join(lines) + newline).encode()
+
+
+@given(source=_documents())
+def test_property_rewrite_is_idempotent_and_keeps_unselected_bytes(source: bytes) -> None:
+    """Catches drift outside rewritten spans and a second run that finds more work."""
+    module = reindex_module(
+        ModuleIndex((), (), (), (), ()), ((PurePosixPath("main.tf"), source),)
+    )
+    plan = plan_id_migration(module, _PROPERTY_MAP)
+    output = dict(plan.candidates).get(PurePosixPath("main.tf"), source)
+
+    cursor = 0
+    position = 0
+    for item in plan.rewrites:
+        kept = source[cursor : item.span.start]
+        assert output[position : position + len(kept)] == kept
+        position += len(kept)
+        replacement = item.replacement.encode()
+        assert output[position : position + len(replacement)] == replacement
+        position += len(replacement)
+        cursor = item.span.end
+    assert output[position:] == source[cursor:]
+
+    again = plan_id_migration(reindex_module(module, plan.candidates), _PROPERTY_MAP)
+    assert again.rewrites == ()
+    assert again.candidates == ()

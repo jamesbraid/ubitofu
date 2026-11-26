@@ -65,6 +65,23 @@ class ReferenceSpan:
 
 
 @dataclass(frozen=True)
+class StringLiteralSpan:
+    """A quoted string literal without interpolation inside an attribute expression.
+
+    ``value_path`` follows plain tuple and object values as far as they go.
+    ``structural`` is False when any other expression form (a call,
+    conditional, ``for``, parentheses, template interpolation, or an object
+    key) encloses the literal, so the path is then only its nearest prefix.
+    """
+
+    attribute: tuple[BlockKey, str]
+    value_path: tuple[str | int, ...]
+    structural: bool
+    whole: ByteSpan
+    content: ByteSpan
+
+
+@dataclass(frozen=True)
 class HclIndex:
     """Structural native-HCL facts extracted without changing source bytes."""
 
@@ -72,6 +89,7 @@ class HclIndex:
     blocks: tuple[BlockSpan, ...]
     attributes: tuple[AttributeSpan, ...]
     references: tuple[ReferenceSpan, ...]
+    strings: tuple[StringLiteralSpan, ...] = ()
 
 
 _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)$")
@@ -88,6 +106,7 @@ def index_hcl(*, path: PurePosixPath, source: bytes) -> HclIndex:
     blocks: list[BlockSpan] = []
     attributes: list[AttributeSpan] = []
     references: list[ReferenceSpan] = []
+    strings: list[StringLiteralSpan] = []
     for child in root.named_children:
         if child.type == "body":
             _index_body(
@@ -97,12 +116,14 @@ def index_hcl(*, path: PurePosixPath, source: bytes) -> HclIndex:
                 blocks=blocks,
                 attributes=attributes,
                 references=references,
+                strings=strings,
             )
     return HclIndex(
         source_sha256=hashlib.sha256(source).hexdigest(),
         blocks=tuple(blocks),
         attributes=tuple(attributes),
         references=tuple(references),
+        strings=tuple(strings),
     )
 
 
@@ -130,6 +151,7 @@ def _index_body(
     blocks: list[BlockSpan],
     attributes: list[AttributeSpan],
     references: list[ReferenceSpan],
+    strings: list[StringLiteralSpan],
 ) -> None:
     for item in body.named_children:
         if item.type == "block":
@@ -140,6 +162,7 @@ def _index_body(
                 blocks=blocks,
                 attributes=attributes,
                 references=references,
+                strings=strings,
             )
         elif item.type == "attribute":
             _index_attribute(
@@ -148,6 +171,7 @@ def _index_body(
                 block=_body_key(parents),
                 attributes=attributes,
                 references=references,
+                strings=strings,
             )
 
 
@@ -159,6 +183,7 @@ def _index_block(
     blocks: list[BlockSpan],
     attributes: list[AttributeSpan],
     references: list[ReferenceSpan],
+    strings: list[StringLiteralSpan],
 ) -> None:
     children = list(node.named_children)
     identifier = next(child for child in children if child.type == "identifier")
@@ -181,6 +206,7 @@ def _index_block(
             blocks=blocks,
             attributes=attributes,
             references=references,
+            strings=strings,
         )
 
 
@@ -198,6 +224,7 @@ def _index_attribute(
     block: BlockKey,
     attributes: list[AttributeSpan],
     references: list[ReferenceSpan],
+    strings: list[StringLiteralSpan],
 ) -> None:
     children = list(node.named_children)
     identifier = next(child for child in children if child.type == "identifier")
@@ -214,6 +241,120 @@ def _index_attribute(
         )
     )
     _index_references(expression, source=source, attribute=(block, name), references=references)
+    _index_strings(
+        expression,
+        source=source,
+        attribute=(block, name),
+        path=(),
+        structural=True,
+        strings=strings,
+    )
+
+
+def _index_strings(
+    expression: Any,
+    *,
+    source: bytes,
+    attribute: tuple[BlockKey, str],
+    path: tuple[str | int, ...],
+    structural: bool,
+    strings: list[StringLiteralSpan],
+) -> None:
+    children = list(expression.named_children)
+    value = children[0] if structural and len(children) == 1 else None
+    if value is not None and value.type == "literal_value":
+        literal = next(iter(value.named_children), None)
+        if literal is not None and literal.type == "string_lit":
+            strings.append(_string_span(literal, source, attribute, path, structural=True))
+        return
+    collection = (
+        next(iter(value.named_children), None)
+        if value is not None and value.type == "collection_value"
+        else None
+    )
+    if collection is not None and collection.type == "tuple":
+        elements = [child for child in collection.named_children if child.type == "expression"]
+        for position, element in enumerate(elements):
+            _index_strings(
+                element,
+                source=source,
+                attribute=attribute,
+                path=(*path, position),
+                structural=True,
+                strings=strings,
+            )
+        return
+    if collection is not None and collection.type == "object":
+        for element in collection.named_children:
+            if element.type != "object_elem":
+                continue
+            key, item = (child for child in element.named_children if child.type == "expression")
+            name = _static_object_key(key, source)
+            _index_strings(
+                key,
+                source=source,
+                attribute=attribute,
+                path=path,
+                structural=False,
+                strings=strings,
+            )
+            _index_strings(
+                item,
+                source=source,
+                attribute=attribute,
+                path=path if name is None else (*path, name),
+                structural=name is not None,
+                strings=strings,
+            )
+        return
+    for child in children:
+        if child.type == "string_lit":
+            strings.append(_string_span(child, source, attribute, path, structural=False))
+        else:
+            _index_strings(
+                child,
+                source=source,
+                attribute=attribute,
+                path=path,
+                structural=False,
+                strings=strings,
+            )
+
+
+def _string_span(
+    node: Any,
+    source: bytes,
+    attribute: tuple[BlockKey, str],
+    path: tuple[str | int, ...],
+    *,
+    structural: bool,
+) -> StringLiteralSpan:
+    whole = _span(node, source)
+    if whole.end - whole.start < 2 or source[whole.start] != 0x22 or source[whole.end - 1] != 0x22:
+        raise ValueError("parse failed: string literal is not quoted")
+    return StringLiteralSpan(
+        attribute=attribute,
+        value_path=path,
+        structural=structural,
+        whole=whole,
+        content=ByteSpan(whole.start + 1, whole.end - 1),
+    )
+
+
+def _static_object_key(node: Any, source: bytes) -> str | None:
+    children = list(node.named_children)
+    if len(children) != 1:
+        return None
+    key = children[0]
+    if key.type == "variable_expr":
+        return _node_text(source, key)
+    if key.type == "literal_value":
+        literal = next(iter(key.named_children), None)
+        if literal is not None and literal.type == "string_lit":
+            text = _node_text(source, literal)
+            if "\\" not in text:
+                return text[1:-1]
+    return None
 
 
 def _index_references(

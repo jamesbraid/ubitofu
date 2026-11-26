@@ -1,0 +1,22 @@
+{
+  "import": [
+    {
+      "to": "unifi_user_group.legacy",
+      "id": "default:a50000000000000000000002"
+    }
+  ],
+  "resource": {
+    "unifi_user_group": {
+      "legacy": {
+        "name": "Legacy"
+      }
+    },
+    "unifi_wlan": {
+      "legacy": {
+        "name": "Legacy",
+        "network_id": "a20000000000000000000001",
+        "user_group_id": "a50000000000000000000009"
+      }
+    }
+  }
+}
