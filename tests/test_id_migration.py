@@ -405,6 +405,22 @@ def test_escaped_literal_is_reported_instead_of_rewritten(tmp_path: Path) -> Non
     assert plan.not_found == ()
 
 
+def test_hcl_only_escapes_are_skipped_not_fatal(tmp_path: Path) -> None:
+    """Catches a long unicode escape, which JSON cannot decode, aborting the whole plan."""
+    source = (
+        'resource "unifi_x" "a" {\n'
+        '  name    = "\\U0001F600"\n'
+        f'  zone_id = "{ZONE_IOT}"\n'
+        "}\n"
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert [item.attribute_path for item in plan.rewrites] == [("zone_id",)]
+    assert plan.findings == ()
+
+
 def test_reference_targets_are_checked_against_the_rewritten_module(tmp_path: Path) -> None:
     """Catches a reference replacement that silently leaves a dangling address."""
     source = (
@@ -467,11 +483,12 @@ def test_reference_targets_are_checked_against_the_rewritten_module(tmp_path: Pa
                 ZONE_IOT: ReferenceReplacement("unifi_x.a.id"),
                 ZONE_LAN: ReferenceReplacement("unifi_x.a.id"),
             },
-            "map to the same reference",
+            rf"^old ids {ZONE_IOT} and {ZONE_LAN} map to the same reference$",
         ),
         ({ZONE_IOT: ReferenceReplacement("")}, "not one line"),
         ({ZONE_IOT: ReferenceReplacement(" unifi_x.a.id")}, "not one line"),
         ({ZONE_IOT: ReferenceReplacement("unifi_x.a.id\n")}, "not one line"),
+        ({ZONE_IOT: ReferenceReplacement("unifi_x.a\n.id")}, "not one line"),
         ({ZONE_IOT: ReferenceReplacement('"quoted"')}, "not a plain reference"),
         ({ZONE_IOT: ReferenceReplacement("upper(unifi_x.a.id)")}, "not a plain reference"),
         ({ZONE_IOT: ReferenceReplacement("unifi_x.a.id }")}, "does not parse"),
@@ -619,9 +636,9 @@ def test_vetoed_occurrences_stay_literal_and_report_the_veto(tmp_path: Path) -> 
         ("unifi_x.a", ("swap",), ZONE_IOT),
     ]
     assert [item.attribute_path for item in plan.rewrites] == [("swap",)]
-    assert [(item.reason, item.attribute_path, item.line) for item in plan.findings] == [
-        ("reference_cycle", ("keep",), 2)
-    ]
+    assert [
+        (item.reason, item.attribute_path, item.line, item.value) for item in plan.findings
+    ] == [("reference_cycle", ("keep",), 2, ZONE_IOT)]
     assert plan.not_found == ()
 
 
@@ -661,6 +678,190 @@ def test_inactive_sources_are_neither_rewritten_nor_reported(tmp_path: Path) -> 
     assert plan.not_found == (ZONE_IOT,)
 
 
+def test_inactive_source_does_not_hide_the_active_one_after_it(tmp_path: Path) -> None:
+    """Catches stopping at a shadowed .tf file instead of moving on to its .tofu twin."""
+    source = f'resource "unifi_x" "a" {{\n  zone_id = "{ZONE_IOT}"\n}}\n'.encode()
+    (tmp_path / "main.tf").write_bytes(source)
+    plan = plan_id_migration(
+        _module(tmp_path, source, "main.tofu"), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert [path for path, _ in plan.candidates] == [PurePosixPath("main.tofu")]
+
+
+def test_owner_scope_keeps_reading_past_blocks_it_does_not_own(tmp_path: Path) -> None:
+    """Catches a scoped caller giving up at the first block it does not own."""
+    source = (
+        f'resource "unifi_x" "theirs" {{\n  zone_id = "{ZONE_IOT}"\n}}\n\n'
+        f'resource "unifi_x" "mine" {{\n  zone_id = "{ZONE_IOT}"\n}}\n'
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source),
+        {ZONE_IOT: LiteralReplacement(_uuid("a1"))},
+        owners=frozenset({"unifi_x.mine"}),
+    )
+
+    assert [(item.owner, item.line) for item in plan.rewrites] == [("unifi_x.mine", 6)]
+
+
+def test_reference_targets_exist_only_as_the_kind_of_block_they_name(tmp_path: Path) -> None:
+    """Catches a resource standing in for a data block of the same labels."""
+    source = (
+        "\n"
+        'resource "unifi_x" "a" {\n  name = "a"\n}\n\n'
+        f'resource "unifi_y" "b" {{\n  zone_id = "{ZONE_IOT}"\n}}\n'
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: ReferenceReplacement("data.unifi_x.a.id")}
+    )
+
+    assert [(item.line, item.reference_target, item.target_exists) for item in plan.rewrites] == [
+        (7, "data.unifi_x.a", False)
+    ]
+
+
+def test_data_targets_count_in_json_and_active_sources_only(tmp_path: Path) -> None:
+    """Catches a data block in JSON going unseen, or one in a shadowed file counting."""
+    (tmp_path / "a.tf").write_bytes(b'data "unifi_x" "shadowed" {\n  name = "s"\n}\n')
+    (tmp_path / "b.tf.json").write_text('{"data": {"unifi_x": {"json": {"name": "j"}}}}')
+    (tmp_path / "c.tf").write_bytes(b'data "unifi_x" "native" {\n  name = "n"\n}\n')
+    source = (
+        'resource "unifi_y" "a" {\n'
+        f'  json     = "{ZONE_IOT}"\n'
+        f'  shadowed = "{ZONE_LAN}"\n'
+        f'  native   = "{NET_IOT}"\n'
+        "}\n"
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source, "a.tofu"),
+        {
+            ZONE_IOT: ReferenceReplacement("data.unifi_x.json.id"),
+            ZONE_LAN: ReferenceReplacement("data.unifi_x.shadowed.id"),
+            NET_IOT: ReferenceReplacement("data.unifi_x.native.id"),
+        },
+    )
+
+    assert [(item.attribute_path, item.target_exists) for item in plan.rewrites] == [
+        (("json",), True),
+        (("shadowed",), False),
+        (("native",), True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("import_id", "value"),
+    [
+        (f"$${{x}}:{ZONE_IOT}", f"${{x}}:{ZONE_IOT}"),
+        (f"%%{{x}}:{ZONE_IOT}", f"%{{x}}:{ZONE_IOT}"),
+        (f"default:{ZONE_IOT[:-1]}\\u0031", f"default:{ZONE_IOT}"),
+    ],
+)
+def test_escaped_import_ids_are_reported_by_their_decoded_value(
+    tmp_path: Path, import_id: str, value: str
+) -> None:
+    """Catches splicing an id into an import literal whose bytes are not its value."""
+    source = f'import {{\n  to = unifi_x.a\n  id = "{import_id}"\n}}\n'.encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert plan.candidates == ()
+    assert [(item.reason, item.owner, item.value) for item in plan.findings] == [
+        ("escaped_literal", "unifi_x.a", value)
+    ]
+
+
+def test_unmapped_import_component_is_reported_at_its_own_bytes(tmp_path: Path) -> None:
+    """Catches reporting a stale composite component without saying which one."""
+    stale = "a90000000000000000000001"
+    source = f'import {{\n  to = unifi_x.a\n  id = "{stale}:{ZONE_IOT}"\n}}\n'.encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert _rewritten(plan) == source.replace(ZONE_IOT.encode(), _uuid("a1").encode())
+    assert [
+        (item.reason, item.owner, item.attribute_path, item.value, item.line)
+        for item in plan.findings
+    ] == [("unmapped_object_id", "unifi_x.a", ("id",), stale, 3)]
+    span = plan.findings[0].span
+    assert span is not None
+    assert source[span.start : span.end] == stale.encode()
+
+
+def test_only_an_indexed_import_block_id_is_an_import_id(tmp_path: Path) -> None:
+    """Catches rewriting an id the import block does not take as its literal id."""
+    source = (
+        "import {\n  to = unifi_x.a\n  id = \"default\"\n"
+        f'  extra {{\n    id = "{ZONE_IOT}"\n  }}\n}}\n\n'
+        'import {\n  for_each = toset(["a"])\n  to = unifi_x.b[each.key]\n'
+        f'  id = "{ZONE_IOT}"\n}}\n\n'
+        f'import {{\n  to = unifi_x.c\n  id = upper("{ZONE_IOT}")\n}}\n'
+    ).encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert plan.candidates == ()
+    assert [(item.reason, item.owner, item.attribute_path) for item in plan.findings] == [
+        ("outside_resource_or_data", "import", ("extra", "id")),
+        ("outside_resource_or_data", "import", ("id",)),
+        ("outside_resource_or_data", "import", ("id",)),
+    ]
+
+
+def test_other_two_label_blocks_are_not_resources(tmp_path: Path) -> None:
+    """Catches rewriting an id in an ephemeral block as if it were a resource attribute."""
+    source = f'ephemeral "unifi_x" "a" {{\n  zone_id = "{ZONE_IOT}"\n}}\n'.encode()
+    plan = plan_id_migration(
+        _module(tmp_path, source), {ZONE_IOT: LiteralReplacement(_uuid("a1"))}
+    )
+
+    assert plan.candidates == ()
+    assert [(item.reason, item.owner) for item in plan.findings] == [
+        ("outside_resource_or_data", "ephemeral.unifi_x.a")
+    ]
+
+
+def test_import_ids_belong_to_the_import_block_in_their_own_file(tmp_path: Path) -> None:
+    """Catches attributing an import id to a same-offset import block in another file."""
+    for name, old_id in (("a", ZONE_IOT), ("b", ZONE_LAN)):
+        (tmp_path / f"{name}.tf").write_bytes(
+            f'import {{\n  to = unifi_x.{name}\n  id = "{old_id}"\n}}\n'.encode()
+        )
+    plan = plan_id_migration(
+        index_effective_module(workdir=tmp_path),
+        {ZONE_IOT: LiteralReplacement(_uuid("a1")), ZONE_LAN: LiteralReplacement(_uuid("a2"))},
+    )
+
+    assert [(str(item.source_path), item.owner) for item in plan.rewrites] == [
+        ("a.tf", "unifi_x.a"),
+        ("b.tf", "unifi_x.b"),
+    ]
+
+
+def test_json_comments_composites_and_owners_follow_terraform_json(tmp_path: Path) -> None:
+    """Catches reading JSON comments as values or splitting ids outside import blocks."""
+    document = {
+        "data": {"unifi_y": {"b": {"zone": ZONE_IOT}}},
+        "locals": {
+            "deep": {"y": {"z": NET_WG}},
+            "pairs": [f"default:{ZONE_IOT}"],
+            "x": {"id": f"default:{ZONE_IOT}"},
+        },
+        "resource": {"unifi_x": {"a": {"//": ZONE_IOT, "zone": f"default:{ZONE_IOT}"}}},
+    }
+    module = _module(tmp_path, json.dumps(document).encode(), name="legacy.tf.json")
+    plan = plan_id_migration(module, {ZONE_IOT: LiteralReplacement(_uuid("a1"))})
+
+    assert [
+        (item.reason, item.owner, item.attribute_path, item.value) for item in plan.findings
+    ] == [
+        ("json_source_read_only", "data.unifi_y.b", ("zone",), ZONE_IOT),
+        ("unmapped_object_id", "locals", ("deep", "y", "z"), NET_WG),
+    ]
+
+
 def test_commit_installs_the_planned_candidates(tmp_path: Path) -> None:
     """Catches a commit that writes something other than the reviewed plan."""
     module = _fixture_module(tmp_path)
@@ -681,8 +882,11 @@ def test_commit_refuses_a_source_changed_after_planning(tmp_path: Path) -> None:
     edited = (tmp_path / "main.tf").read_bytes() + b"# edited\n"
     (tmp_path / "main.tf").write_bytes(edited)
 
-    with runtime_session(tmp_path) as session, pytest.raises(UbitofuError):
+    with runtime_session(tmp_path) as session, pytest.raises(UbitofuError) as raised:
         commit_id_migration(session=session, plan=plan)
+
+    # The public rendering stays generic; the cause is kept for debug logs.
+    assert raised.value.args == ("transaction source identity is stale",)
 
     assert (tmp_path / "main.tf").read_bytes() == edited
 
@@ -693,11 +897,12 @@ def test_proposed_files_require_an_identity_matching_the_planned_source(
     """Catches binding a candidate to an identity captured from different bytes."""
     plan = plan_id_migration(_fixture_module(tmp_path), _FIXTURE_MAP)
     stale = FileIdentity(PurePosixPath("main.tf"), 1, 2, 0o100644, 3, 4, 5, 6, "0" * 64)
+    size = len((_FIXTURES / "before.tf").read_bytes())
+    same_size = FileIdentity(PurePosixPath("main.tf"), 1, 2, 0o100644, 3, 4, size, 6, "0" * 64)
 
-    with pytest.raises(ValueError, match="stale"):
-        proposed_id_migration_files(plan, (stale,))
-    with pytest.raises(ValueError, match="stale"):
-        proposed_id_migration_files(plan, ())
+    for identities in ((stale,), (same_size,), ()):
+        with pytest.raises(ValueError, match="^id migration source identity is stale$"):
+            proposed_id_migration_files(plan, identities)
 
 
 def test_empty_plan_commits_nothing(tmp_path: Path) -> None:

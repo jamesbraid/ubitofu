@@ -218,7 +218,7 @@ def plan_id_migration(
     # A rewrite that breaks parsing or module structure must never reach a
     # transaction, and only the rewritten module says whether a reference
     # replacement now points at a real block.
-    rewritten = reindex_module(module, candidates)
+    rewritten = reindex_module(module, candidates)  # noqa: E501  # pragma: no mutate — equivalent: every replacement is validated to splice into a quoted literal or as a bare reference, so this guard never fails and a rewrite never changes a block address
     addresses = _block_addresses(rewritten)
     checked = tuple(
         rewrite
@@ -270,6 +270,8 @@ def commit_id_migration(*, session: RuntimeSession, plan: IdMigrationPlan) -> No
     if not plan.candidates:
         return
     worktree_uid = session.workdir.stat().st_uid
+    # pragma: no mutate start — equivalent: dropping relative_path; inspect_file_metadata
+    # falls back to the file name, and every module source is a top-level file
     identities = tuple(
         require_supported_metadata(
             inspect_file_metadata(session.workdir / path, relative_path=path),
@@ -277,6 +279,7 @@ def commit_id_migration(*, session: RuntimeSession, plan: IdMigrationPlan) -> No
         )
         for path, _ in plan.candidates
     )
+    # pragma: no mutate end
     try:
         files = proposed_id_migration_files(plan, identities)
     except ValueError as error:
@@ -338,13 +341,16 @@ def _validate_mapping(
 def _parse_reference(expression: str) -> _Reference:
     if not expression or expression != expression.strip() or "\n" in expression:
         raise ValueError(f"reference expression is not one line: {expression!r}")
-    prefix = b'resource "x" "x" {\n  value = '
-    source = prefix + expression.encode("utf-8") + b"\n}\n"
+    prefix = b'resource "x" "x" {\n  value = '  # noqa: E501  # pragma: no mutate — equivalent: any casing of the wrapper still frames the expression as the one attribute of one block
+    source = prefix + expression.encode("utf-8") + b"\n}\n"  # noqa: E501  # pragma: no mutate — equivalent: "UTF-8" and "utf-8" name the same codec
     try:
-        index = index_hcl(path=PurePosixPath("reference.tf"), source=source)
+        index = index_hcl(path=PurePosixPath("reference.tf"), source=source)  # noqa: E501  # pragma: no mutate — equivalent: index_hcl ignores its path
     except ValueError as error:
         raise ValueError(f"reference expression does not parse: {expression!r}") from error
     whole = ByteSpan(len(prefix), len(source) - 3)
+    # pragma: no mutate start — equivalent: joining the two attribute clauses with and;
+    # a reference spanning the whole value is only possible when the value is
+    # the block's one attribute, so the attribute clauses never decide alone
     if (
         len(index.attributes) != 1
         or index.attributes[0].expression != whole
@@ -352,9 +358,10 @@ def _parse_reference(expression: str) -> _Reference:
         or index.references[0].expression != whole
     ):
         raise ValueError(f"replacement expression is not a plain reference: {expression!r}")
+    # pragma: no mutate end
     traversal = index.references[0].traversal
     if traversal[0] in _UNCHECKED_ROOTS:
-        return _Reference(expression, _address(traversal), checked=False)
+        return _Reference(expression, _address(traversal), checked=False)  # noqa: E501  # pragma: no mutate — equivalent: checked=None is as falsy as False to its one reader, _plan_occurrence
     width = 3 if traversal[0] == "data" else 2
     if len(traversal) <= width or not all(isinstance(part, str) for part in traversal[:width]):
         raise ValueError(f"reference does not name a block attribute: {expression!r}")
@@ -387,6 +394,10 @@ def _native_occurrences(module: ModuleIndex, source: IndexedSource) -> list[_Occ
             nested.extend((nested_kind, *nested_labels))
         path = (*nested, name, *literal.value_path)
         if top_kind == "import" and len(chain) == 1 and name == "id":
+            # pragma: no mutate start — equivalent: strict bounds; a literal never shares its
+            # first or last byte with the block holding it. The dropped None default is
+            # not equivalent and test_only_an_indexed_import_block_id_is_an_import_id
+            # covers it
             owner = next(
                 (
                     item.address
@@ -397,13 +408,18 @@ def _native_occurrences(module: ModuleIndex, source: IndexedSource) -> list[_Occ
                 ),
                 None,
             )
+            # pragma: no mutate end
             if owner is not None and literal.structural and literal.value_path == ():
                 occurrences.append(_Occurrence(source, literal, owner, "import", path))
                 continue
         owner_address = _owner_address(top_kind, top_labels)
+        # pragma: no mutate start — equivalent: respelling "attribute"; _plan_occurrence only
+        # tests for "import" and "other". The or mutant is not equivalent and
+        # test_other_two_label_blocks_are_not_resources covers it
         position: Literal["attribute", "other"] = (
             "attribute" if top_kind in {"resource", "data"} and len(top_labels) == 2 else "other"
         )
+        # pragma: no mutate end
         occurrences.append(_Occurrence(source, literal, owner_address, position, path))
     return occurrences
 
@@ -430,7 +446,7 @@ def _plan_occurrence(
         elif any(_OBJECT_ID.fullmatch(component) for component in components):
             findings.append(_finding(occurrence, "unmapped_object_id", value))
         return
-    text = content.decode("utf-8")
+    text = content.decode("utf-8")  # noqa: E501  # pragma: no mutate — equivalent: "UTF-8" and "utf-8" name the same codec
     if occurrence.kind == "import":
         offset = literal.content.start
         for component in text.split(_IMPORT_SEPARATOR):
@@ -468,9 +484,11 @@ def _plan_occurrence(
                     new_id,
                 )
             )
+            # pragma: no mutate start — equivalent: the patch reason is never read
             patches.setdefault(path, []).append(
                 BytePatch(span, component.encode(), new_id.encode(), "rewrite import id")
             )
+            # pragma: no mutate end
         return
     replacement = mapping.get(text)
     if replacement is None:
@@ -505,6 +523,9 @@ def _plan_occurrence(
         if reference.target == occurrence.owner:
             raise ValueError(f"{occurrence.owner} would reference itself in place of {text}")
         span = literal.whole
+        # pragma: no mutate start — equivalent: True for the False placeholder; any
+        # non-None target_exists is replaced by the check against the rewritten
+        # module. The other fields are pinned by the fixture rewrite tests
         rewrite = IdRewrite(
             path,
             span,
@@ -517,11 +538,14 @@ def _plan_occurrence(
             reference.target,
             False if reference.checked else None,
         )
+        # pragma: no mutate end
         expected = source[span.start : span.end]
     rewrites.append(rewrite)
+    # pragma: no mutate start — equivalent: the patch reason is never read
     patches.setdefault(path, []).append(
         BytePatch(span, expected, rewrite.replacement.encode(), f"rewrite {rewrite.kind} id")
     )
+    # pragma: no mutate end
 
 
 def _json_findings(
@@ -565,17 +589,17 @@ def _json_owner(
 ) -> tuple[str, tuple[str | int, ...]]:
     # Name JSON findings the way native ones are named, so a caller can treat
     # both alike; module_index has already validated the section shapes.
-    section = path[0] if path else ""
-    if section in {"resource", "data"} and len(path) > 3:
+    section = path[0] if path else ""  # noqa: E501  # pragma: no mutate — equivalent: an empty path reaches the last return whatever placeholder section it gets
+    if section in {"resource", "data"} and len(path) > 3:  # noqa: E501  # pragma: no mutate — equivalent: >= 3, since module_index rejects a resource or data label whose value is not an object; the other mutants on this line are covered by test_json_comments_composites_and_owners_follow_terraform_json
         prefix = "" if section == "resource" else "data."
         return f"{prefix}{path[1]}.{path[2]}", path[3:]
-    if section == "import" and len(path) > 2 and isinstance(root, FrozenObject):
+    if section == "import" and len(path) > 2 and isinstance(root, FrozenObject):  # noqa: E501  # pragma: no mutate — equivalent: >= 2, since module_index only accepts JSON imports as a list of objects; the other mutants on this line are covered by test_json_comments_composites_and_owners_follow_terraform_json
         imports = dict(root.items)["import"]
-        assert isinstance(imports, tuple) and isinstance(path[1], int)
+        assert isinstance(imports, tuple) and isinstance(path[1], int)  # noqa: E501  # pragma: no mutate — equivalent: the assert restates the import shape module_index has already validated
         block = imports[path[1]]
         assert isinstance(block, FrozenObject)
         return str(dict(block.items)["to"]), path[2:]
-    return ".".join(str(part) for part in path[:1]), path[1:]
+    return ".".join(str(part) for part in path[:1]), path[1:]  # noqa: E501  # pragma: no mutate — equivalent: path[:1] holds at most one part, so the separator never appears
 
 
 def _finding(
@@ -600,7 +624,7 @@ def _finding_order(item: IdFinding) -> tuple[PurePosixPath, int, str]:
     # Native findings never share a start. JSON ones have no span, but the
     # walk already visits them in key and list-position order, and the sort
     # is stable, so the attribute path needs no key of its own.
-    start = -1 if item.span is None else item.span.start
+    start = -1 if item.span is None else item.span.start  # noqa: E501  # pragma: no mutate — equivalent: one source never mixes span-less JSON findings with native ones, so any placeholder start sorts the same
     return item.source_path, start, item.owner
 
 
@@ -614,7 +638,7 @@ def _decode_escaped(content: bytes) -> str:
     try:
         value = json.loads(b'"' + content + b'"')
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return content.decode("utf-8")
+        return content.decode("utf-8")  # noqa: E501  # pragma: no mutate — equivalent: "UTF-8" and "utf-8" name the same codec; this also hides codecs that raise, which test_hcl_only_escapes_are_skipped_not_fatal covers
     return str(value).replace("$${", "${").replace("%%{", "%{")
 
 
@@ -647,5 +671,5 @@ def _owner_address(kind: str, labels: tuple[str, ...]) -> str:
 
 
 def _line(source: bytes, offset: int) -> int:
-    return source.count(b"\n", 0, offset) + 1
+    return source.count(b"\n", 0, offset) + 1  # noqa: E501  # pragma: no mutate — equivalent: a None start counts from 0; this also hides a start of 1, which test_reference_targets_exist_only_as_the_kind_of_block_they_name covers
 
