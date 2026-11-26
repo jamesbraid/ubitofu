@@ -572,11 +572,45 @@ def test_provider_schema_rejects_conflicting_data_sources_across_providers():
             }
         }
 
-    with pytest.raises(ExternalDocumentError):
+    with pytest.raises(ExternalDocumentError) as exc_info:
         parse_provider_schema({
             "format_version": "1.0",
             "provider_schemas": {"a/unifi": provider("string"), "b/unifi": provider("number")},
         })
+
+    assert (exc_info.value.kind, exc_info.value.field, exc_info.value.reason) == (
+        "provider_schema",
+        "resource_type",
+        "invalid document",
+    )
+
+
+_NAME_BLOCK = {"block": {"attributes": {"name": {"required": True, "type": "string"}}}}
+
+
+@pytest.mark.parametrize(
+    ("provider", "field"),
+    [
+        ({"resource_schemas": []}, "resource_schemas"),
+        ({"data_source_schemas": "unifi_network"}, "data_source_schemas"),
+        ({"data_source_schemas": {1: _NAME_BLOCK}}, "resource_type"),
+        ({"resource_schemas": {"unifi_network": {**_NAME_BLOCK, "x": float("nan")}}},
+         "resource_schema"),
+    ],
+)
+def test_provider_schema_names_the_malformed_schema_field(provider, field):
+    """Catches a schema error that points the operator at the wrong part of the document."""
+    with pytest.raises(ExternalDocumentError) as exc_info:
+        parse_provider_schema({
+            "format_version": "1.0",
+            "provider_schemas": {"synthetic/provider": provider},
+        })
+
+    assert (exc_info.value.kind, exc_info.value.field, exc_info.value.reason) == (
+        "provider_schema",
+        field,
+        "invalid document",
+    )
 
 
 def test_parse_state_retains_value_free_sensitivity_masks():
