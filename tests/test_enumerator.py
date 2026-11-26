@@ -4,6 +4,7 @@ import json
 
 from ubitofu.controller import Controller
 from ubitofu.enumerator import (
+    ControllerObject,
     EnumerationExclusion,
     ImportTarget,
     _name_hint,
@@ -486,3 +487,37 @@ def test_wireguard_branch_continues_to_later_specs(tmp_path):
     types = {t.resource_type for t in res.targets}
     assert "unifi_wireguard_peer" in types
     assert "unifi_radius_user" in types
+
+
+def test_object_capture_keeps_only_string_ids_and_names():
+    """Catches capturing an object no reference can name, or naming one by a blank."""
+    lan = "a20000000000000000000001"
+    iot = "a20000000000000000000002"
+    guest = "a20000000000000000000003"
+
+    class Synthetic(Controller):
+        site = "default"
+
+        def __init__(self):
+            pass
+
+        def collection(self, endpoint):
+            assert endpoint == "rest/synthetic"
+            return [
+                {"_id": lan, "name": "LAN"},
+                {"_id": 5, "name": "numeric"},
+                {"id": iot, "name": ""},
+                {"_id": "", "id": guest, "name": 7},
+            ]
+
+    # No manifest entry uses the site-qualified id rule yet, but its objects
+    # are just as referenceable as bare-id ones.
+    spec = ResourceSpec("unifi_synthetic", "rest/synthetic", "site:_id")
+    res = enumerate_controller(Synthetic(), manifest=[spec], capture_records=True)
+
+    types = ("unifi_synthetic",)
+    assert res.objects == [
+        ControllerObject("rest/synthetic", types, lan, "LAN", "default"),
+        ControllerObject("rest/synthetic", types, iot, None, "default"),
+        ControllerObject("rest/synthetic", types, guest, None, "default"),
+    ]
