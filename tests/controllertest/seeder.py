@@ -70,6 +70,30 @@ class Seeder:
     def list_networks(self, site: str) -> list[dict]:
         return self._call("GET", f"/api/s/{site}/rest/networkconf")
 
+    # --- firewall groups ----------------------------------------------------
+    def list_firewall_groups(self, site: str) -> list[dict]:
+        return self._call("GET", f"/api/s/{site}/rest/firewallgroup")
+
+    def create_firewall_group(self, site: str, name: str, *, group_type: str,
+                              members: list[str]) -> dict:
+        data = self._call("POST", f"/api/s/{site}/rest/firewallgroup", {
+            "name": name, "group_type": group_type, "group_members": members,
+        })
+        if not data:
+            raise SeedError("create_firewall_group: empty data")
+        return data[0]
+
+    def update_firewall_group(self, site: str, group: dict, patch: dict) -> dict:
+        # The classic PUT replaces the whole object, as the UI's save does.
+        data = self._call("PUT", f"/api/s/{site}/rest/firewallgroup/{group['_id']}",
+                          {**group, **patch})
+        if not data:
+            raise SeedError("update_firewall_group: empty data")
+        return data[0]
+
+    def delete_firewall_group(self, site: str, group_id: str) -> None:
+        self._call("DELETE", f"/api/s/{site}/rest/firewallgroup/{group_id}")
+
     # --- power supervisors (v2) --------------------------------------------
     def create_power_supervisor(self, site: str, client_mac: str) -> dict:
         """POST a power supervisor and return the created record.

@@ -36,3 +36,89 @@ def test_s1_in_sync_reconcile_exits_zero(seeded_controller, seeder, make_sandbox
     outcome = json.loads(out)["outcome"]
     assert outcome["blocked"] is False
     assert {item["reason_code"] for item in outcome["items"]} <= {"no_change"}
+
+
+_GROUP = "unifi_firewall_group.lab"
+
+
+def _group_hcl(name: str) -> str:
+    return (
+        'resource "unifi_firewall_group" "lab" {\n'
+        f'  name    = "{name}"\n'
+        '  type    = "address-group"\n'
+        '  members = ["10.0.0.10", "10.0.0.11"]\n'
+        "}\n"
+    )
+
+
+def _applied_group(seeder, sbx, site):
+    """Apply one firewall group straight from HCL and return its record.
+
+    Written by hand rather than generated: what is under test is how the next
+    refreshed plan reads a controller-side change, and a generated site drags
+    in every resource the fresh site carries.
+    """
+    (sbx.workdir / "main.tf").write_text(_group_hcl("lab-hosts"))
+    sbx.init()
+    sbx.apply()
+    [group] = [g for g in seeder.list_firewall_groups(site) if g["name"] == "lab-hosts"]
+    return group
+
+
+def _reconcile_items(sbx, capsys, address):
+    capsys.readouterr()
+    code = sbx.ubitofu("reconcile")
+    outcome = json.loads(capsys.readouterr().out)["outcome"]
+    return code, outcome, [i for i in outcome["items"] if i["address"] == address]
+
+
+def test_ui_edit_is_captured_into_hcl_not_reverted(seeded_controller, seeder,
+                                                   make_sandbox, capsys):
+    site = seeder.add_site("ui-edit-capture")
+    sbx = make_sandbox(seeded_controller, site)
+    group = _applied_group(seeder, sbx, site)
+    seeder.update_firewall_group(site, group, {"name": "lab-servers"})
+
+    code, outcome, items = _reconcile_items(sbx, capsys, _GROUP)
+
+    # Reading the refreshed state as the merge base made this a pending code
+    # change, which the next apply would have reverted.
+    assert [i["reason_code"] for i in items] == ["live_only_change"], outcome
+    blocking = [(i["address"], i["reason_code"]) for i in outcome["items"]
+                if i["severity"] == "blocking"]
+    assert outcome["blocked"] is False, blocking
+    assert code == 0, blocking
+    assert (sbx.workdir / "main.tf").read_text() == _group_hcl("lab-servers")
+    # Reconcile also appended the rest of the fresh site, which is not under
+    # test and which the pinned provider partly rejects (the default network's
+    # ipv6_ra_preferred_lifetime). Set it aside so the plan below judges only
+    # the captured group: a clean refreshed plan means apply reverts nothing.
+    for path in sbx.workdir.glob("*.tf"):
+        if path.name not in {"main.tf", "providers.tf"}:
+            path.rename(path.with_suffix(".tf.aside"))
+    sbx.tofu("plan", "-input=false", "-detailed-exitcode")
+
+
+def test_recreated_object_reports_id_change_and_edits_nothing(seeded_controller, seeder,
+                                                              make_sandbox, capsys):
+    site = seeder.add_site("id-change")
+    sbx = make_sandbox(seeded_controller, site)
+    group = _applied_group(seeder, sbx, site)
+    # Same name, new id: what a firmware re-key looks like from outside.
+    seeder.delete_firewall_group(site, group["_id"])
+    replacement = seeder.create_firewall_group(
+        site, "lab-hosts", group_type=group["group_type"],
+        members=group["group_members"],
+    )
+    assert replacement["_id"] != group["_id"]
+    before = {path.name: path.read_bytes() for path in sbx.workdir.glob("*.tf")}
+
+    code, outcome, items = _reconcile_items(sbx, capsys, _GROUP)
+
+    assert [i["reason_code"] for i in items] == ["controller_id_changed"], outcome
+    new_half = [i for i in outcome["items"] if i["reason_code"] == "controller_id_changed"
+                and i["address"] != _GROUP]
+    assert [i["address"] for i in new_half] == ["unifi_firewall_group.lab_hosts"], outcome
+    assert outcome["blocked"] is True
+    assert code != 0
+    assert {path.name: path.read_bytes() for path in sbx.workdir.glob("*.tf")} == before
