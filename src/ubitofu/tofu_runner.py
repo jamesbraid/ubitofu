@@ -72,7 +72,12 @@ class TofuRunner:
         out: Path | None = None,
         generate_config_out: Path | None = None,
     ) -> int:
-        args = ["plan", "-input=false", "-detailed-exitcode"]
+        # Reconcile reads the refresh as live and resource_drift as the way
+        # back to the previous run, so a plan that skipped the refresh would
+        # look like a site nobody touched. TF_CLI_ARGS_plan lands before these
+        # flags and the last one wins, so this outranks an inherited
+        # -refresh=false.
+        args = ["plan", "-input=false", "-detailed-exitcode", "-refresh=true"]
         if out is not None:
             if os.path.lexists(out):
                 raise TofuExecutionError("plan", 2, "output path already exists")

@@ -60,6 +60,20 @@ def test_plan_uses_detailed_exitcode_and_generate_config(tmp_path):
     assert "apply" not in args
 
 
+@pytest.mark.parametrize("generate", [False, True])
+def test_plan_always_refreshes(tmp_path, generate):
+    # An inherited TF_CLI_ARGS_plan=-refresh=false lands before these flags;
+    # the explicit one after it wins.
+    calls = []
+    r = TofuRunner(workdir=tmp_path, _runner=_fake_run(calls))
+    r.plan(
+        out=tmp_path / "tf.plan",
+        generate_config_out=tmp_path / "gen.tf" if generate else None,
+    )
+    assert calls[0].count("-refresh=true") == 1
+    assert not any(arg.startswith("-refresh=f") for arg in calls[0])
+
+
 def test_runner_enforces_private_umask_for_opentofu_outputs(tmp_path):
     calls = []
 
