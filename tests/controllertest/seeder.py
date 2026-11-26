@@ -94,6 +94,15 @@ class Seeder:
     def delete_firewall_group(self, site: str, group_id: str) -> None:
         self._call("DELETE", f"/api/s/{site}/rest/firewallgroup/{group_id}")
 
+    # --- port profiles ------------------------------------------------------
+    def create_port_profile(self, site: str, name: str, *, native_network_id: str) -> dict:
+        data = self._call("POST", f"/api/s/{site}/rest/portconf", {
+            "name": name, "forward": "all","native_networkconf_id": native_network_id,
+        })
+        if not data:
+            raise SeedError("create_port_profile: empty data")
+        return data[0]
+
     # --- power supervisors (v2) --------------------------------------------
     def create_power_supervisor(self, site: str, client_mac: str) -> dict:
         """POST a power supervisor and return the created record.

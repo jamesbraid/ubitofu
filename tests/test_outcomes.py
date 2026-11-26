@@ -15,6 +15,15 @@ import pytest
 from ubitofu.errors import UbitofuError
 from ubitofu.values import freeze_value
 
+# Reconciliation names every input a preview consumed, including what
+# appended references resolved against.
+_RECONCILE_DIGESTS = (
+    ("active_source", "a" * 64),
+    ("controller", "b" * 64),
+    ("controller_objects", "c" * 64),
+    ("provider_schema", "d" * 64),
+)
+
 
 def _outcome(*, blocked: bool = False, items=(), digests=None, payload=None):
     from ubitofu.outcomes import CommandOutcome
@@ -26,7 +35,7 @@ def _outcome(*, blocked: bool = False, items=(), digests=None, payload=None):
         summary="reconciliation complete",
         items=tuple(items),
         input_digests=(
-            (("active_source", "a" * 64), ("controller", "b" * 64))
+            _RECONCILE_DIGESTS
             if digests is None
             else tuple(digests)
         ),
@@ -59,7 +68,7 @@ def test_receipt_is_canonical_deterministic_and_has_one_newline() -> None:
         items=tuple(reversed(first.items)),
     )
     reversed_digests = _outcome(
-        digests=(("controller", "b" * 64), ("active_source", "a" * 64)),
+        digests=tuple(reversed(_RECONCILE_DIGESTS)),
     )
 
     rendered = render_json(first)
@@ -248,7 +257,7 @@ def test_command_profiles_accept_only_their_declared_schema() -> None:
         ),
         "reconcile": (
             "reconciliation complete",
-            (("active_source", "a" * 64), ("controller", "b" * 64)),
+            _RECONCILE_DIGESTS,
             _preview_payload(),
         ),
         "check": (
@@ -306,7 +315,7 @@ def test_preview_and_health_payloads_are_canonical_unique_and_closed() -> None:
         False,
         "reconciliation complete",
         (),
-        (("active_source", "a" * 64), ("controller", "b" * 64)),
+        _RECONCILE_DIGESTS,
         freeze_value(
             {
                 "changed_paths": ["z.tf", "a.tf"],
@@ -327,7 +336,7 @@ def test_preview_and_health_payloads_are_canonical_unique_and_closed() -> None:
             False,
             "reconciliation complete",
             (),
-            (("active_source", "a" * 64), ("controller", "b" * 64)),
+            _RECONCILE_DIGESTS,
             freeze_value({"changed_paths": ["a.tf", "a.tf"], "candidate_digests": []}),
         )
 
@@ -409,7 +418,7 @@ def test_only_generate_preview_can_include_exact_coverage_markdown() -> None:
             False,
             "reconciliation complete",
             (),
-            (("active_source", "a" * 64), ("controller", "b" * 64)),
+            _RECONCILE_DIGESTS,
             payload,
         )
     for markdown in ("README.md", "nested/COVERAGE.md"):
@@ -445,7 +454,7 @@ def test_only_generate_preview_can_include_exact_coverage_markdown() -> None:
         (
             "reconcile",
             "reconciliation complete",
-            (("active_source", "a" * 64), ("controller", "b" * 64)),
+            _RECONCILE_DIGESTS,
         ),
     ],
 )
@@ -760,6 +769,90 @@ def test_controller_digest_is_order_independent_and_length_prefixed() -> None:
     ):
         with pytest.raises(ValueError):
             digest_controller_observations(duplicate)
+
+
+def test_provider_schema_digest_keys_data_sources_apart_from_resources() -> None:
+    """Catches a data source schema change slipping past, or changing resource-only digests."""
+    from ubitofu.outcomes import digest_provider_schema
+
+    block = freeze_value({"block": {"attributes": {}}})
+    other = freeze_value({"block": {"attributes": {"name": {"type": "string"}}}})
+    resources = (("unifi_network", block),)
+
+    assert digest_provider_schema(resources) == digest_provider_schema(resources, ())
+    assert len(
+        {
+            digest_provider_schema(resources),
+            digest_provider_schema(resources, (("unifi_network", block),)),
+            digest_provider_schema(resources, (("unifi_network", other),)),
+            digest_provider_schema((), (("unifi_network", block),)),
+        }
+    ) == 4
+    with pytest.raises(ValueError, match="^duplicate provider schema resource$"):
+        digest_provider_schema((), (("unifi_network", block),) * 2)
+    with pytest.raises(ValueError, match="^invalid provider schema digest input$"):
+        digest_provider_schema((), (("unifi_network", {}),))  # type: ignore[arg-type]
+
+
+def test_reconcile_digests_pin_what_appended_references_resolved_against() -> None:
+    """Catches a receipt that cannot tell a changed enumeration or lookup schema apart."""
+    from dataclasses import replace
+
+    from ubitofu.module_index import ModuleIndex
+    from ubitofu.outcomes import reconcile_outcome
+    from ubitofu.reconcile_model import (
+        ControllerObject,
+        ProviderSchema,
+        ReconcilePlan,
+        ReconcileSnapshot,
+    )
+    from ubitofu.reconcile_renderer import ReconcilePreview
+
+    zone = ControllerObject(
+        "v2/api/site/{site}/firewall/zone",
+        ("unifi_firewall_zone",),
+        "a10000000000000000000003",
+        "External",
+        "default",
+    )
+    other = replace(zone, object_id="a10000000000000000000002", name="Internal")
+    block = freeze_value({"block": {"attributes": {}}})
+    schema = ProviderSchema((("unifi_network", block),), (("unifi_firewall_zone", block),))
+
+    def digests(
+        objects: tuple[ControllerObject, ...], provider: ProviderSchema = schema
+    ) -> dict[str, str]:
+        snapshot = ReconcileSnapshot(
+            (), ModuleIndex((), (), (), (), ()), (), "c" * 64, provider, objects
+        )
+        preview = ReconcilePreview(snapshot, ReconcilePlan(()), (), (), ())
+        return dict(reconcile_outcome(preview).input_digests)
+
+    base = digests((zone, other))
+    assert digests((other, zone)) == base
+    changed = [
+        digests((replace(zone, **{field: value}), other))["controller_objects"]
+        for field, value in (
+            ("endpoint", "rest/networkconf"),
+            ("resource_types", ("unifi_network",)),
+            ("object_id", "a10000000000000000000004"),
+            ("name", "Outside"),
+            ("site", "branch"),
+        )
+    ]
+    assert len({base["controller_objects"], *changed}) == 6
+    assert digests((zone,))["controller_objects"] != base["controller_objects"]
+    stale_lookup = digests(
+        (zone, other), ProviderSchema(schema.resources, (("unifi_network", block),))
+    )
+    assert stale_lookup["provider_schema"] != base["provider_schema"]
+    assert stale_lookup["controller_objects"] == base["controller_objects"]
+    stale_resource = digests((zone, other), ProviderSchema((), schema.data_sources))
+    assert stale_resource["provider_schema"] != base["provider_schema"]
+    # Receipts carry this digest, so its encoding is part of the contract.
+    assert digests((zone,))["controller_objects"] == (
+        "a7a5619c84e2c2bb1f33f099ac945225766e57ddfd70eb97828b515f70d20ebd"
+    )
 
 
 def test_emit_output_writes_human_or_json_to_stdout() -> None:

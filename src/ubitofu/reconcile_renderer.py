@@ -15,6 +15,7 @@ from .hcl_patches import BytePatch, apply_patches
 from .hcl_writer import render_resource, render_variable
 from .import_emitter import render_import
 from .module_index import IndexedImport, IndexedResource, ModuleIndex, reindex_module
+from .outcomes import OutcomeItem
 from .reconcile_model import (
     AddAttribute,
     AppendImport,
@@ -59,6 +60,8 @@ class ReconcilePreview:
     changed_paths: tuple[PurePosixPath, ...]
     candidate_digests: tuple[tuple[PurePosixPath, str | None], ...]
     valid: bool = True
+    # Literal ids left in the resources this preview appends.
+    findings: tuple[OutcomeItem, ...] = ()
 
 
 def render_reconcile(
@@ -69,7 +72,7 @@ def render_reconcile(
     if plan.blocked:
         return empty
     try:
-        candidates = _render_candidates(snapshot.module, snapshot.source_identities, plan)
+        candidates, findings = _render_candidates(snapshot, plan)
         _validate_candidates(snapshot.module, candidates)
     except (OSError, RuntimeError, ValueError):
         return ReconcilePreview(snapshot, plan, (), (), (), False)
@@ -102,6 +105,7 @@ def render_reconcile(
         candidate_digests=tuple(
             (item.relative_path, item.candidate_sha256) for item in files
         ),
+        findings=findings,
     )
 
 
@@ -110,10 +114,10 @@ def _empty_preview(snapshot: ReconcileSnapshot, plan: ReconcilePlan) -> Reconcil
 
 
 def _render_candidates(
-    module: ModuleIndex,
-    identities: tuple[FileIdentity, ...],
-    plan: ReconcilePlan,
-) -> dict[PurePosixPath, bytes | None]:
+    snapshot: ReconcileSnapshot, plan: ReconcilePlan
+) -> tuple[dict[PurePosixPath, bytes | None], tuple[OutcomeItem, ...]]:
+    module = snapshot.module
+    identities = snapshot.source_identities
     sources = {source.relative_path: source for source in module.sources}
     identity_by_path = {identity.relative_path: identity for identity in identities}
     patches: dict[PurePosixPath, list[BytePatch]] = {}
@@ -167,6 +171,7 @@ def _render_candidates(
     generated_resources_path = _generated_path(module, _GENERATED_RESOURCES)
     generated_variables_path = _generated_path(module, _GENERATED_VARIABLES)
     generated_resources = sources.get(generated_resources_path)
+    findings: tuple[OutcomeItem, ...] = ()
     if appended_resources or appended_imports:
         if set(appended_resources) != set(appended_imports):
             raise ValueError("append requires exactly one resource and import")
@@ -189,6 +194,9 @@ def _render_candidates(
             ),
             chunks,
         )
+        findings = _reference_appended(
+            snapshot, candidates, generated_resources_path, appended_imports
+        )
         declared_variables.update(variables)
     known_variables = {variable.name for variable in module.variables}
     missing_variables = sorted(declared_variables.difference(known_variables))
@@ -205,7 +213,94 @@ def _render_candidates(
         identity = identity_by_path.get(path)
         if identity is None or not _identity_matches(identity, retained.source):
             raise ValueError("stale generated source identity")
-    return candidates
+    return candidates, findings
+
+
+def _reference_appended(
+    snapshot: ReconcileSnapshot,
+    candidates: dict[PurePosixPath, bytes | None],
+    destination: PurePosixPath,
+    appended: dict[str, AppendImport],
+) -> tuple[OutcomeItem, ...]:
+    """Point appended resources at other objects by reference and report what stays literal.
+
+    Only the appended blocks are rewritten: committed HCL keeps its literals
+    until the operator migrates it. A committed block cannot reference a
+    resource the module does not hold yet, so a reference cycle can only
+    form among the appended resources.
+    """
+    # references imports id_migration, which imports this module's ProposedFile.
+    from .references import (  # noqa: PLC0415
+        importing_object,
+        managed_object,
+        plan_references,
+        reference_item,
+        reference_targets,
+    )
+
+    committed = {
+        item.address.absolute: item.committed
+        for item in snapshot.resources
+        if item.committed is not None
+    }
+    managed = [
+        found
+        for item in snapshot.module.imports
+        if (resource := committed.get(item.address)) is not None
+        and (
+            found := managed_object(
+                address=item.address,
+                resource_type=resource.address.resource_type,
+                import_id=item.import_id,
+                values=resource.attributes,
+            )
+        )
+        is not None
+    ]
+    managed.extend(
+        found
+        for address, append in sorted(appended.items())
+        if (
+            found := importing_object(
+                address=address,
+                resource_type=append.address.resource_type,
+                import_id=append.import_id,
+            )
+        )
+        is not None
+    )
+    module = reindex_module(snapshot.module, tuple(sorted(candidates.items())))
+    plan = plan_references(
+        module=module,
+        targets=reference_targets(
+            managed=managed,
+            objects=snapshot.objects,
+            schema=snapshot.schema,
+            module=snapshot.module,
+        ),
+        schema=snapshot.schema,
+        owners=frozenset(appended),
+        data_path=destination,
+    )
+    for path, candidate in plan.candidates:
+        if path != destination:
+            raise ValueError("references rewrote a source reconciliation does not append to")
+        candidates[path] = candidate
+    # Import ids are literal by design, so only the resource bodies report.
+    imports = [
+        item.block.whole
+        for item in module.imports
+        if item.source_path == destination and item.block is not None
+    ]
+    return tuple(
+        reference_item(finding)
+        for finding in plan.findings
+        if finding.span is not None and not _inside(finding.span, imports)
+    )
+
+
+def _inside(span: ByteSpan, blocks: list[ByteSpan]) -> bool:
+    return any(block.start <= span.start < block.end for block in blocks)  # noqa: E501  # pragma: no mutate — equivalent: strict or loose bounds; a literal never shares its first or last byte with the block holding it
 
 
 def _identity_matches(identity: FileIdentity, source: bytes) -> bool:

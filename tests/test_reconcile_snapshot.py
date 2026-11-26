@@ -12,6 +12,7 @@ from ubitofu.module_index import IndexedResource, IndexedSource, ModuleIndex, in
 from ubitofu.outcomes import decode_receipt, reconcile_outcome, render_human, render_json
 from ubitofu.reconcile_model import (
     ActionVector,
+    ControllerObject,
     ControllerProjection,
     ControllerRecord,
     PlanDocument,
@@ -1450,6 +1451,13 @@ def test_collector_uses_saved_plan_and_captures_exact_source_identity_without_st
         "new-id",
         _object({"_id": "new-id", "name": "guest"}),
     )
+    zone = ControllerObject(
+        "v2/api/site/{site}/firewall/zone",
+        ("unifi_firewall_zone",),
+        "a10000000000000000000003",
+        "External",
+        "default",
+    )
     enumeration = EnumerationResult(
         targets=[
             ImportTarget("unifi_network", "lan", "synthetic-id"),
@@ -1457,6 +1465,7 @@ def test_collector_uses_saved_plan_and_captures_exact_source_identity_without_st
         ],
         records=[record, new_record],
         covered_resource_types=["unifi_network"],
+        objects=[zone],
     )
     monkeypatch.setattr(
         "ubitofu.reconcile_snapshot.enumerate_controller",
@@ -1479,6 +1488,9 @@ def test_collector_uses_saved_plan_and_captures_exact_source_identity_without_st
     assert fresh.fresh_present is True
     assert fresh.fresh == _object({"name": "guest"})
     assert fresh.import_id == "new-id"
+    # Appended references resolve against these, so they survive source capture.
+    assert snapshot.objects == (zone,)
+    assert snapshot.schema == parse_provider_schema(Runner().providers_schema())
 
 
 def test_collector_captures_exact_native_hcl_attribute_token_ownership(tmp_path):

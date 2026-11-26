@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
-from .enumerator import ControllerObject, ImportTarget
+from .enumerator import ImportTarget
 from .hcl_writer import render_data
 from .id_migration import (
     FindingReason,
@@ -29,13 +29,16 @@ from .id_migration import (
     IdMigrationPlan,
     IdReplacement,
     ReferenceReplacement,
+    _block_addresses,
+    _escaped,
     is_object_id,
     plan_id_migration,
 )
 from .import_emitter import assign_slugs
 from .manifest import spec_for_type
 from .module_index import ModuleIndex, reindex_module
-from .reconcile_model import ProviderSchema
+from .outcomes import OutcomeItem
+from .reconcile_model import ControllerObject, ProviderSchema
 from .values import FrozenObject, FrozenValue
 
 # Rules whose import id ends in the object's own id. Devices and clients are
@@ -112,19 +115,36 @@ def managed_object(
     last component for composite ids such as a WireGuard peer's
     ``network_id:peer_id``.
     """
+    provider_id = dict(values.items).get("id")
+    if not isinstance(provider_id, str) or provider_id != _object_id(resource_type, import_id):
+        return None
+    if not is_object_id(provider_id):
+        return None
+    return ManagedObject(address, resource_type, import_id, provider_id)
+
+
+def importing_object(
+    *, address: str, resource_type: str, import_id: str
+) -> ManagedObject | None:
+    """Return the referenceable identity of a resource the module is about to import.
+
+    It has no provider ``id`` yet. Importing it gives it the id managed_object
+    expects of an imported resource, so that id stands in.
+    """
+    object_id = _object_id(resource_type, import_id)
+    if object_id is None or not is_object_id(object_id):
+        return None
+    return ManagedObject(address, resource_type, import_id, object_id)
+
+
+def _object_id(resource_type: str, import_id: str) -> str | None:
     try:
         rule = spec_for_type(resource_type).id_rule
     except KeyError:
         return None
     if rule not in _OBJECT_ID_RULES:
         return None
-    provider_id = dict(values.items).get("id")
-    expected = import_id if rule == "_id" else import_id.rsplit(":", 1)[-1]  # noqa: E501  # pragma: no mutate — equivalent: a bare object id has no colon, so every rsplit or split variant and either branch give the same last component; this also hides split and a bare id under a composite rule, and test_managed_identity_follows_the_id_rule_and_the_provider_id covers the three-part split
-    if not isinstance(provider_id, str) or provider_id != expected:
-        return None
-    if not is_object_id(provider_id):
-        return None
-    return ManagedObject(address, resource_type, import_id, provider_id)
+    return import_id if rule == "_id" else import_id.rsplit(":", 1)[-1]  # noqa: E501  # pragma: no mutate — equivalent: a bare object id has no colon, so every rsplit or split variant and either branch give the same last component; this also hides split and a bare id under a composite rule, and test_managed_identity_follows_the_id_rule_and_the_provider_id covers the three-part split
 
 
 def reference_targets(
@@ -132,8 +152,13 @@ def reference_targets(
     managed: Iterable[ManagedObject],
     objects: Iterable[ControllerObject],
     schema: ProviderSchema,
+    module: ModuleIndex | None = None,
 ) -> ReferenceTargets:
-    """Map each managed id to its resource and each unmanaged id to a lookup."""
+    """Map each managed id to its resource and each unmanaged id to a lookup.
+
+    With *module*, an object one of its data blocks already finds is mapped to
+    that block, and a new lookup never takes an address the module holds.
+    """
     mapping: dict[str, IdReplacement] = {}
     for item in sorted(managed, key=lambda value: value.address):
         if item.provider_id in mapping:
@@ -142,6 +167,12 @@ def reference_targets(
             f"{item.address}.id", import_id=item.provider_id
         )
     data_schemas = dict(schema.data_sources)
+    existing = {} if module is None else _existing_lookups(module)
+    taken = set() if module is None else {
+        address.removeprefix("data.")
+        for address in _block_addresses(module)
+        if address.startswith("data.")
+    }
     by_endpoint: dict[str, dict[str, ControllerObject]] = {}
     for obj in objects:
         by_endpoint.setdefault(obj.endpoint, {}).setdefault(obj.object_id, obj)
@@ -165,20 +196,23 @@ def reference_targets(
             arguments = [(_LOOKUP_ARGUMENT, obj.name)]
             if _SITE_ARGUMENT in _arguments(data_schemas[data_type]):
                 arguments.append((_SITE_ARGUMENT, obj.site))
+            reused = existing.get((data_type, tuple(sorted(arguments))))
+            if reused is not None:
+                mapping[object_id] = ReferenceReplacement(f"{reused}.id")
+                continue
             pending.append((data_type, obj, tuple(arguments)))
     lookups: dict[str, DataLookup] = {}
     # pragma: no mutate start — equivalent: respelling the "" fallbacks; only named
     # objects reach pending. The and mutant in the sort key is not equivalent and
     # test_lookup_slugs_follow_the_object_name_not_its_id covers it
-    assigned = assign_slugs(
-        [
-            ImportTarget(data_type, obj.name or "", obj.object_id)
-            for data_type, obj, _ in sorted(
-                pending, key=lambda item: (item[0], item[1].name or "", item[1].object_id)
-            )
-        ]
-    )
+    ordered = [
+        ImportTarget(data_type, obj.name or "", obj.object_id)
+        for data_type, obj, _ in sorted(
+            pending, key=lambda item: (item[0], item[1].name or "", item[1].object_id)
+        )
+    ]
     # pragma: no mutate end
+    assigned = assign_slugs(ordered, reserved=taken)
     arguments_by_id = {obj.object_id: arguments for _, obj, arguments in pending}
     for target, slug in assigned:
         address = f"data.{target.resource_type}.{slug}"
@@ -191,6 +225,45 @@ def reference_targets(
         tuple(sorted(lookups.items())),
         frozenset(unresolvable),
     )
+
+
+def _existing_lookups(
+    module: ModuleIndex,
+) -> dict[tuple[str, tuple[tuple[str, str], ...]], str]:
+    """Key each data block whose every argument is a plain string by those arguments.
+
+    Anything else in a block, such as a nested block, a meta-argument or an
+    expression, may change which object it finds, so it is never reused.
+    """
+    found: dict[tuple[str, tuple[tuple[str, str], ...]], str] = {}
+    for source in module.sources:
+        if not source.active or source.hcl is None:
+            continue
+        index = source.hcl
+        for block in index.blocks:
+            key = block.key
+            if key.kind != "data" or key.parents or len(key.labels) != 2:
+                continue
+            if any(other.key.parents[:1] == (("data", key.labels),) for other in index.blocks):  # noqa: E501  # pragma: no mutate — equivalent: a longer prefix only misses deeper blocks, and every deeper block sits inside a first-level one that still matches; this also hides the rest of the line, which test_appended_lookup_reuses_an_identical_data_block_and_never_duplicates_one covers
+                continue
+            literals = {
+                literal.whole: source.source[literal.content.start : literal.content.end]
+                for literal in index.strings
+                if literal.attribute[0] == key
+            }
+            arguments: list[tuple[str, str]] = []
+            for attribute in index.attributes:
+                if attribute.block != key:
+                    continue
+                content = literals.get(attribute.expression)
+                if content is None or _escaped(content):
+                    break
+                arguments.append((attribute.name, content.decode()))
+            else:
+                address = "data." + ".".join(key.labels)
+                lookup = (key.labels[0], tuple(sorted(arguments)))
+                found[lookup] = min(address, found.get(lookup, address))
+    return found
 
 
 def plan_references(
@@ -294,6 +367,34 @@ def plan_references(
         selected,
         broken,
         findings,
+    )
+
+
+_REFERENCE_FINDINGS: dict[FindingReason, tuple[str, str]] = {
+    "unmapped_object_id": ("unmapped_object_id", "object id matches no enumerated object"),
+    "no_data_source": ("unresolvable_object_id", "object id has no provider lookup"),
+    "reference_cycle": (
+        "reference_cycle_broken",
+        "reference cycle keeps an object id literal",
+    ),
+    "ineligible_attribute": (
+        "ineligible_object_id",
+        "object id attribute cannot hold a reference",
+    ),
+}
+
+
+def reference_item(finding: IdFinding) -> OutcomeItem:
+    """Report one literal id a reference plan kept, as a non-blocking outcome item."""
+    reason = _REFERENCE_FINDINGS.get(finding.reason)
+    if reason is None:
+        raise ValueError(f"unexpected literal id finding: {finding.reason}")
+    return OutcomeItem(
+        reason[0],
+        "warning",
+        finding.owner,
+        reason[1],
+        attribute_paths=(finding.attribute_path,),
     )
 
 

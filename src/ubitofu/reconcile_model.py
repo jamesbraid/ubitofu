@@ -159,6 +159,23 @@ class ControllerRecord:
 
 
 @dataclass(frozen=True)
+class ControllerObject:
+    """One object of an object-id keyed endpoint, whether it is imported or not.
+
+    Generated HCL points at other objects by reference. An imported object is
+    referenced through its resource; one that is not, such as a built-in
+    firewall zone, can still be found by a provider data source, which needs
+    its name and the manifest types its endpoint backs.
+    """
+
+    endpoint: str
+    resource_types: tuple[str, ...]
+    object_id: str
+    name: str | None
+    site: str
+
+
+@dataclass(frozen=True)
 class ControllerSnapshot:
     records: tuple[ControllerRecord, ...]
     covered_resource_types: tuple[str, ...]
@@ -322,6 +339,9 @@ class ReconcileSnapshot:
     module: ModuleIndex
     source_identities: tuple[FileIdentity, ...]
     controller_digest: str
+    # What appended resources may point at by reference instead of literal id.
+    schema: ProviderSchema = ProviderSchema(())
+    objects: tuple[ControllerObject, ...] = ()
 
 
 class Disposition(Enum):

@@ -81,6 +81,7 @@ def test_render_scalar_update_preserves_comments_and_is_repeatable(tmp_path) -> 
     second = render_reconcile(snapshot=snapshot, plan=plan)
 
     assert first == second
+    assert first.findings == ()
     assert first.changed_paths == (PurePosixPath("main.tf"),)
     assert first.files[0].candidate == source.replace(b"vlan = 10", b"vlan = 20")
     assert first.files[0].candidate_sha256 == hashlib.sha256(first.files[0].candidate).hexdigest()

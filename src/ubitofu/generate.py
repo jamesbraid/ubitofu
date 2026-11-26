@@ -21,12 +21,11 @@ from .coverage import (
     collect_coverage_snapshot,
     render_coverage_md,
 )
-from .enumerator import ControllerObject, enumerate_controller
+from .enumerator import enumerate_controller
 from .errors import TofuExecutionError, UbitofuError
 from .file_metadata import inspect_file_metadata, require_supported_metadata
 from .file_transaction import prepare_transaction
 from .hcl_writer import format_owned_hcl, render_resource, render_variables
-from .id_migration import FindingReason, IdFinding
 from .import_emitter import assign_slugs, render_import
 from .module_index import (
     IndexedImport,
@@ -45,13 +44,14 @@ from .outcomes import (
     opaque_reference,
 )
 from .reconcile_model import (
+    ControllerObject,
     ControllerSnapshot,
     FileIdentity,
     ProviderSchema,
     parse_opentofu_address,
 )
 from .reconcile_renderer import ProposedFile
-from .references import managed_object, plan_references, reference_targets
+from .references import managed_object, plan_references, reference_item, reference_targets
 from .runtime import (
     GENERATION_SCAFFOLD_PATH,
     RuntimeSession,
@@ -364,20 +364,6 @@ def render_generate(snapshot: GenerateSnapshot) -> GeneratePreview:
     )
 
 
-_REFERENCE_FINDINGS: dict[FindingReason, tuple[str, str]] = {
-    "unmapped_object_id": ("unmapped_object_id", "object id matches no enumerated object"),
-    "no_data_source": ("unresolvable_object_id", "object id has no provider lookup"),
-    "reference_cycle": (
-        "reference_cycle_broken",
-        "reference cycle keeps an object id literal",
-    ),
-    "ineligible_attribute": (
-        "ineligible_object_id",
-        "object id attribute cannot hold a reference",
-    ),
-}
-
-
 def _reference_generated(
     snapshot: GenerateSnapshot,
     desired: dict[PurePosixPath, bytes | None],
@@ -425,22 +411,9 @@ def _reference_generated(
         desired[path] = candidate
     # Import ids are literal by design, so only the resource bodies report.
     return tuple(
-        _reference_item(finding)
+        reference_item(finding)
         for finding in plan.findings
         if finding.source_path == generated_path
-    )
-
-
-def _reference_item(finding: IdFinding) -> OutcomeItem:
-    reason = _REFERENCE_FINDINGS.get(finding.reason)
-    if reason is None:
-        raise ValueError(f"unexpected literal id finding: {finding.reason}")
-    return OutcomeItem(
-        reason[0],
-        "warning",
-        finding.owner,
-        reason[1],
-        attribute_paths=(finding.attribute_path,),
     )
 
 

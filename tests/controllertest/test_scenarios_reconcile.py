@@ -99,6 +99,39 @@ def test_ui_edit_is_captured_into_hcl_not_reverted(seeded_controller, seeder,
     sbx.tofu("plan", "-input=false", "-detailed-exitcode")
 
 
+def test_ui_created_object_is_appended_with_references_not_ids(seeded_controller, seeder,
+                                                               make_sandbox, capsys):
+    site = seeder.add_site("append-references")
+    sbx = make_sandbox(seeded_controller, site)
+    _applied_group(seeder, sbx, site)
+    [lan] = seeder.list_networks(site)
+    profile = seeder.create_port_profile(site, "lab-port", native_network_id=lan["_id"])
+
+    code, outcome, _ = _reconcile_items(sbx, capsys, _GROUP)
+
+    blocking = [(i["address"], i["reason_code"]) for i in outcome["items"]
+                if i["severity"] == "blocking"]
+    assert code == 0, blocking
+    appended = (sbx.workdir / "reconciled_new.tf").read_text()
+    [port] = [chunk for chunk in appended.split("\nresource ")
+              if chunk.startswith('"unifi_port_profile"')]
+    # Reconcile appends the profile and the network it carries in the same
+    # run, so the profile names the network by reference. The ids appear
+    # only in the import blocks.
+    assert "native_networkconf_id = unifi_network.default.id" in port, appended
+    assert appended.count(lan["_id"]) == 1, appended
+    assert appended.count(profile["_id"]) == 1, appended
+    assert (sbx.workdir / "main.tf").read_text() == _group_hcl("lab-hosts")
+    # The pinned provider rejects the default network's
+    # ipv6_ra_preferred_lifetime, which is not under test. Without it, the
+    # module validates, so the reference resolves and forms no cycle.
+    (sbx.workdir / "reconciled_new.tf").write_text("".join(
+        line for line in appended.splitlines(keepends=True)
+        if "ipv6_ra_preferred_lifetime" not in line
+    ))
+    sbx.tofu("validate", "-no-color")
+
+
 def test_recreated_object_reports_id_change_and_edits_nothing(seeded_controller, seeder,
                                                               make_sandbox, capsys):
     site = seeder.add_site("id-change")

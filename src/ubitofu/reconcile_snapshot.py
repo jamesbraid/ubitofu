@@ -17,6 +17,7 @@ from .manifest import spec_for_type
 from .module_index import IndexedSource, ModuleIndex
 from .reconcile_model import (
     CollectionIdentityPolicy,
+    ControllerObject,
     ControllerProjection,
     FileIdentity,
     LifecyclePolicy,
@@ -41,7 +42,12 @@ _PUBLIC_PATH_SEGMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 
 
 def normalize_reconcile_snapshot(
-    *, plan: PlanDocument, schema: ProviderSchema, live: ControllerProjection, module: ModuleIndex
+    *,
+    plan: PlanDocument,
+    schema: ProviderSchema,
+    live: ControllerProjection,
+    module: ModuleIndex,
+    objects: tuple[ControllerObject, ...] = (),
 ) -> ReconcileSnapshot:
     """Build observations without I/O or substituting current backend state."""
     schema_by_type = dict(schema.resources)
@@ -187,6 +193,8 @@ def normalize_reconcile_snapshot(
         module=module,
         source_identities=source_identities,
         controller_digest=live.canonical_sha256,
+        schema=schema,
+        objects=objects,
     )
 
 
@@ -223,6 +231,7 @@ def collect_reconcile_snapshot(
         schema=schema,
         live=projection,
         module=module,
+        objects=tuple(enumeration.objects),
     )
     return _capture_source_files(normalized, runner.workdir)
 
@@ -883,11 +892,10 @@ def _capture_source_files(snapshot: ReconcileSnapshot, workdir: Path) -> Reconci
                 ),
             )
         observations.append(replace(observation, committed=committed))
-    return ReconcileSnapshot(
+    return replace(
+        snapshot,
         resources=tuple(observations),
-        module=snapshot.module,
         source_identities=tuple(sorted(identities.values(), key=lambda item: item.relative_path)),
-        controller_digest=snapshot.controller_digest,
     )
 
 

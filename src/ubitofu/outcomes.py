@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import IO, Literal, cast
 
 from .errors import UbitofuError
+from .reconcile_model import ControllerObject
 from .values import FrozenObject, FrozenValue, freeze_value
 
 _SCHEMA = "dev.ubitofu.receipt"
@@ -161,6 +162,15 @@ _RECONCILE_REASONS = frozenset(
         "source_ownership_ambiguous",
     }
 )
+# Literal ids a reference plan kept in HCL that generation or reconciliation wrote.
+_REFERENCE_REASONS = frozenset(
+    {
+        "unmapped_object_id",
+        "unresolvable_object_id",
+        "reference_cycle_broken",
+        "ineligible_object_id",
+    }
+)
 COMMAND_PROFILES: Mapping[str, _CommandProfile] = MappingProxyType(
     {
         "generate": _profile(
@@ -171,20 +181,17 @@ COMMAND_PROFILES: Mapping[str, _CommandProfile] = MappingProxyType(
                     "generation_blocked",
                     "coverage_gap",
                     "accepted_exclusion",
-                    "unmapped_object_id",
-                    "unresolvable_object_id",
-                    "reference_cycle_broken",
-                    "ineligible_object_id",
                     "advisory",
                 }
-            ),
+            )
+            | _REFERENCE_REASONS,
             frozenset({"active_source", "controller", "provider_schema"}),
             "preview",
         ),
         "reconcile": _profile(
             "reconciliation complete",
-            _RECONCILE_REASONS,
-            frozenset({"active_source", "controller"}),
+            _RECONCILE_REASONS | _REFERENCE_REASONS,
+            frozenset({"active_source", "controller", "controller_objects", "provider_schema"}),
             "preview",
         ),
         "check": _profile(
@@ -462,10 +469,18 @@ def digest_controller_observations(
     return _framed_digest(b"dev.ubitofu.controller-observations.v1", sorted(entries))
 
 
-def digest_provider_schema(resources: Iterable[tuple[str, FrozenObject]]) -> str:
-    """Digest the immutable provider resource schemas consumed by a command."""
+def digest_provider_schema(
+    resources: Iterable[tuple[str, FrozenObject]],
+    data_sources: Iterable[tuple[str, FrozenObject]] = (),
+) -> str:
+    """Digest the immutable provider resource and data source schemas consumed by a command.
+
+    A data source is keyed as ``data.<type>``, which no resource type can be,
+    so a command that reads no data source keeps the resource-only digest.
+    """
     entries: list[tuple[bytes, bytes]] = []
-    for resource_type, schema in resources:
+    keyed = [*resources, *((f"data.{name}", schema) for name, schema in data_sources)]
+    for resource_type, schema in keyed:
         if not isinstance(resource_type, str) or not isinstance(schema, FrozenObject):
             raise ValueError("invalid provider schema digest input")
         encoded_type = resource_type.encode("utf-8")
@@ -473,6 +488,20 @@ def digest_provider_schema(resources: Iterable[tuple[str, FrozenObject]]) -> str
             raise ValueError("duplicate provider schema resource")
         entries.append((encoded_type, _canonical_json(_thaw(schema))))
     return _framed_digest(b"dev.ubitofu.provider-schema.v1", sorted(entries))
+
+
+def digest_controller_objects(objects: Iterable[ControllerObject]) -> str:
+    """Digest the enumerated controller objects a command resolved ids against."""
+    entries = sorted(
+        (
+            _canonical_json(
+                [obj.endpoint, list(obj.resource_types), obj.object_id, obj.name, obj.site]
+            ),
+            b"",
+        )
+        for obj in objects
+    )
+    return _framed_digest(b"dev.ubitofu.controller-objects.v1", entries)
 
 
 def reconcile_outcome(preview: object) -> CommandOutcome:
@@ -501,6 +530,7 @@ def reconcile_outcome(preview: object) -> CommandOutcome:
     ]
     if len(decisions) != len(preview.plan.decisions):
         items.append(OutcomeItem("no_change", "info", None, "no managed change"))
+    items.extend(preview.findings)
     if preview.plan.blocked:
         items.append(
             OutcomeItem(
@@ -524,6 +554,13 @@ def reconcile_outcome(preview: object) -> CommandOutcome:
         input_digests=(
             ("active_source", digest_active_source(active_sources)),
             ("controller", preview.snapshot.controller_digest),
+            ("controller_objects", digest_controller_objects(preview.snapshot.objects)),
+            (
+                "provider_schema",
+                digest_provider_schema(
+                    preview.snapshot.schema.resources, preview.snapshot.schema.data_sources
+                ),
+            ),
         ),
         payload=freeze_value(
             {

@@ -47,7 +47,12 @@ def _outcome(*, command: str = "reconcile", blocked: bool = False) -> CommandOut
             blocked,
             "reconciliation complete",
             items,
-            (("active_source", "a" * 64), ("controller", "b" * 64)),
+            (
+                ("active_source", "a" * 64),
+                ("controller", "b" * 64),
+                ("controller_objects", "c" * 64),
+                ("provider_schema", "d" * 64),
+            ),
             freeze_value(
                 {
                     "changed_paths": ["main.tf"],

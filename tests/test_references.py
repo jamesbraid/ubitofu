@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -13,20 +14,38 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from ubitofu.coverage import CoverageReport
-from ubitofu.enumerator import ControllerObject, enumerate_controller
+from ubitofu.enumerator import enumerate_controller
 from ubitofu.file_transaction import prepare_transaction
 from ubitofu.generate import GeneratedResource, GenerateSnapshot, render_generate
 from ubitofu.id_migration import ReferenceReplacement
 from ubitofu.import_emitter import assign_slugs
 from ubitofu.manifest import MANIFEST
 from ubitofu.module_index import IndexedImport, ModuleIndex, index_effective_module
-from ubitofu.outcomes import opaque_reference
-from ubitofu.reconcile_model import ControllerSnapshot, ProviderSchema
+from ubitofu.outcomes import opaque_reference, reconcile_outcome, render_json
+from ubitofu.reconcile_model import (
+    AppendImport,
+    AppendResource,
+    ControllerObject,
+    ControllerSnapshot,
+    Disposition,
+    FileIdentity,
+    LifecyclePolicy,
+    ProviderSchema,
+    ReasonCode,
+    ReconcilePlan,
+    ReconcileSnapshot,
+    ResourceDecision,
+    ResourceObservation,
+    SourceResource,
+    parse_opentofu_address,
+)
+from ubitofu.reconcile_renderer import ReconcilePreview, render_reconcile
 from ubitofu.references import (
     BrokenEdge,
     ManagedObject,
     _break_cycles,
     _string_leaf,
+    importing_object,
     managed_object,
     plan_references,
     reference_targets,
@@ -428,6 +447,26 @@ def test_managed_identity_follows_the_id_rule_and_the_provider_id() -> None:
     ) == ManagedObject(
         "unifi_wireguard_peer.laptop", "unifi_wireguard_peer", f"{hex_id}:{peer}", peer
     )
+
+
+def test_an_importing_resource_takes_its_object_id_from_the_import_id() -> None:
+    """Catches referencing an appended resource by an id its import will not give it."""
+
+    def identity(resource_type: str, import_id: str) -> ManagedObject | None:
+        return importing_object(
+            address=f"{resource_type}.x", resource_type=resource_type, import_id=import_id
+        )
+
+    hex_id, peer = _HEX["net_lan"], _HEX["peer"]
+    assert identity("unifi_network", hex_id) == ManagedObject(
+        "unifi_network.x", "unifi_network", hex_id, hex_id
+    )
+    assert identity("unifi_wireguard_peer", f"{hex_id}:{peer}") == ManagedObject(
+        "unifi_wireguard_peer.x", "unifi_wireguard_peer", f"{hex_id}:{peer}", peer
+    )
+    assert identity("unifi_network", "synthetic-id") is None
+    assert identity("unifi_device", hex_id) is None
+    assert identity("unifi_unknown", hex_id) is None
 
 
 def test_an_object_imported_twice_is_rejected() -> None:
@@ -1071,6 +1110,491 @@ def test_generated_references_resolve_without_cycles_in_tofu_validate(
         "terraform {\n  required_providers {\n    unifi = {\n"
         '      source = "registry.terraform.io/jamesbraid/unifi"\n    }\n  }\n}\n'
     )
+    plugins = os.environ["UBITOFU_TEST_PROVIDER_PLUGIN_DIR"]
+    init = subprocess.run(
+        ["tofu", "init", "-backend=false", "-input=false", f"-plugin-dir={plugins}"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert init.returncode == 0, init.stdout + init.stderr
+    validated = subprocess.run(
+        ["tofu", "validate", "-no-color"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert validated.returncode == 0, validated.stdout + validated.stderr
+
+
+# Reconcile appends resources the controller grew since the last run. Only the
+# appended blocks may gain references; what the module already holds is left
+# for the operator's own migration.
+
+
+def _reconcile_zones(ids: dict[str, str]) -> list[ControllerObject]:
+    return _objects(
+        (_ZONES, ("unifi_firewall_zone",), ids["zone_iot"], "IoT"),
+        (_ZONES, ("unifi_firewall_zone",), ids["zone_internal"], "Internal"),
+        (_ZONES, ("unifi_firewall_zone",), ids["zone_external"], "External"),
+    )
+
+
+def _reconcile_module(ids: dict[str, str]) -> dict[str, bytes]:
+    """An existing module that manages only the IoT zone, and one operator literal."""
+    return {
+        "generated.tf": (
+            b'# ubitofu: generated\nresource "unifi_firewall_zone" "iot" {\n'
+            b'  name = "IoT"\n}\n'
+        ),
+        "imports.tf": (
+            b"# ubitofu: generated\nimport {\n  to = unifi_firewall_zone.iot\n"
+            + f'  id = "{ids["zone_iot"]}"\n}}\n'.encode()
+        ),
+        "main.tf": (
+            b'resource "unifi_network" "operator" {\n  name             = "Operator"\n'
+            + f'  firewall_zone_id = "{ids["zone_iot"]}"\n}}\n'.encode()
+        ),
+    }
+
+
+def _policy(ids: dict[str, str], *, destination: str = "zone_external") -> dict[str, object]:
+    return {
+        "name": "IoT to LAN",
+        "action": "ALLOW",
+        "source": {"matching_target": "NETWORK", "zone_id": ids["zone_iot"]},
+        "destination": {"matching_target": "NETWORK", "zone_id": ids[destination]},
+    }
+
+
+def _render_reconcile(
+    tmp_path: Path,
+    files: dict[str, bytes],
+    *,
+    state: dict[str, dict[str, object]],
+    appends: dict[str, tuple[dict[str, object], str]],
+    objects: list[ControllerObject],
+) -> ReconcilePreview:
+    for name, source in files.items():
+        (tmp_path / name).write_bytes(source)
+    identities = tuple(
+        FileIdentity(
+            PurePosixPath(name), 1, 2, 0o100644, 3, 4, len(source), 5,
+            hashlib.sha256(source).hexdigest(),
+        )
+        for name, source in sorted(files.items())
+    )
+    observations = tuple(
+        ResourceObservation(
+            address=parse_opentofu_address(address),
+            committed=SourceResource(
+                parse_opentofu_address(address), identities[0], b"", _object(values)
+            ),
+            base=None,
+            desired=None,
+            live=None,
+            change=None,
+            lifecycle=LifecyclePolicy(False, "attention"),
+            collection_identities=(),
+        )
+        for address, values in sorted(state.items())
+    )
+    plan = ReconcilePlan(
+        tuple(
+            ResourceDecision(
+                parse_opentofu_address(address),
+                Disposition.APPEND,
+                ReasonCode.LIVE_RESOURCE_NEW,
+                (
+                    AppendResource(parse_opentofu_address(address), _object(values)),
+                    AppendImport(parse_opentofu_address(address), import_id),
+                ),
+                (),
+            )
+            for address, (values, import_id) in sorted(appends.items())
+        )
+    )
+    snapshot = ReconcileSnapshot(
+        observations,
+        index_effective_module(workdir=tmp_path),
+        identities,
+        "c" * 64,
+        _SCHEMA,
+        tuple(objects),
+    )
+    preview = render_reconcile(snapshot=snapshot, plan=plan)
+    assert preview.valid
+    return preview
+
+
+def _appended(preview: ReconcilePreview) -> str:
+    candidates = {item.relative_path: item.candidate for item in preview.files}
+    rendered = candidates[PurePosixPath("reconciled_new.tf")]
+    assert rendered is not None
+    return rendered.decode()
+
+
+def _found(preview: ReconcilePreview) -> list[tuple[str, str | None, object]]:
+    return [
+        (item.reason_code, item.address, item.attribute_paths) for item in preview.findings
+    ]
+
+
+@pytest.mark.parametrize("ids", [_HEX, _UUID], ids=["hex", "uuid"])
+def test_appended_resource_references_a_managed_object_and_a_builtin_lookup(
+    tmp_path: Path, ids: dict[str, str]
+) -> None:
+    """Catches reconcile appending a literal id the module could hold as a reference."""
+    preview = _render_reconcile(
+        tmp_path,
+        _reconcile_module(ids),
+        state={"unifi_firewall_zone.iot": {"id": ids["zone_iot"], "name": "IoT"}},
+        appends={"unifi_firewall_policy.iot_to_lan": (_policy(ids), ids["policy"])},
+        objects=_reconcile_zones(ids),
+    )
+
+    # The operator's literal in main.tf stays: committed HCL is not reconcile's to migrate.
+    assert preview.changed_paths == (PurePosixPath("reconciled_new.tf"),)
+    assert _appended(preview) == (
+        "# ubitofu: reconcile-preview v1\n\n"
+        'resource "unifi_firewall_policy" "iot_to_lan" {\n'
+        '  action      = "ALLOW"\n'
+        "  destination = {\n"
+        '    matching_target = "NETWORK",\n'
+        "    zone_id         = data.unifi_firewall_zone.external.id,\n"
+        "  }\n"
+        '  name        = "IoT to LAN"\n'
+        "  source      = {\n"
+        '    matching_target = "NETWORK",\n'
+        "    zone_id         = unifi_firewall_zone.iot.id,\n"
+        "  }\n"
+        "}\n"
+        "import {\n"
+        "  to = unifi_firewall_policy.iot_to_lan\n"
+        f'  id = "{ids["policy"]}"\n'
+        "}\n\n"
+        'data "unifi_firewall_zone" "external" {\n'
+        '  name = "External"\n'
+        '  site = "default"\n'
+        "}\n"
+    )
+    assert preview.findings == ()
+
+
+def test_resource_without_a_state_id_is_never_an_appended_reference_target(
+    tmp_path: Path,
+) -> None:
+    """Catches trusting an import block whose object the provider has not reported."""
+    preview = _render_reconcile(
+        tmp_path,
+        _reconcile_module(_HEX),
+        state={"unifi_firewall_zone.iot": {"name": "IoT"}},
+        appends={"unifi_firewall_policy.iot_to_lan": (_policy(_HEX), _HEX["policy"])},
+        objects=_reconcile_zones(_HEX),
+    )
+
+    assert "zone_id         = data.unifi_firewall_zone.iot.id," in _appended(preview)
+    assert "= unifi_firewall_zone.iot.id" not in _appended(preview)
+
+
+_ZONE_LOOKUP = 'data "unifi_firewall_zone" "{label}" {{\n  name = "External"\n{rest}}}\n'
+_SITE = '  site = "default"\n'
+
+
+@pytest.mark.parametrize(
+    ("existing", "label", "reused"),
+    [
+        # The same lookup is reused whatever order its arguments are in, and
+        # other blocks before or after it, even nested ones, do not hide it.
+        (
+            {
+                "a.tf.json": '{"locals": {"x": 1}}\n',
+                "main.tf": 'resource "unifi_firewall_group" "x" {\n}\n'
+                + _ZONE_LOOKUP.format(label="skipped", rest=_SITE + "  lifecycle {\n  }\n")
+                + 'data "unifi_firewall_zone" "external" {\n'
+                '  site = "default"\n  name = "External"\n}\n'
+                'data "unifi_network" "external" {\n  name = "LAN"\n  lifecycle {\n  }\n}\n',
+            },
+            "external",
+            True,
+        ),
+        # Two blocks find the same object: the first address wins, wherever it sits.
+        (
+            {
+                "main.tf": _ZONE_LOOKUP.format(label="outside", rest=_SITE)
+                + _ZONE_LOOKUP.format(label="edge", rest=_SITE)
+            },
+            "edge",
+            True,
+        ),
+        (
+            {
+                "main.tf": _ZONE_LOOKUP.format(label="edge", rest=_SITE)
+                + _ZONE_LOOKUP.format(label="outside", rest=_SITE)
+            },
+            "edge",
+            True,
+        ),
+        # Anything that may change which object a block finds keeps it from
+        # being reused, but its address is still taken.
+        ({"main.tf": _ZONE_LOOKUP.format(label="external", rest="")}, "external_2", False),
+        (
+            {"main.tf": _ZONE_LOOKUP.format(label="external", rest="  site = var.site\n")},
+            "external_2",
+            False,
+        ),
+        (
+            {"main.tf": _ZONE_LOOKUP.format(label="external", rest='  site = "def\\u0061ult"\n')},
+            "external_2",
+            False,
+        ),
+        (
+            {"main.tf": _ZONE_LOOKUP.format(label="external", rest=_SITE + "  count = 1\n")},
+            "external_2",
+            False,
+        ),
+        (
+            {
+                "main.tf": _ZONE_LOOKUP.format(
+                    label="external", rest=_SITE + "  lifecycle {\n  }\n"
+                )
+            },
+            "external_2",
+            False,
+        ),
+        (
+            {
+                "main.tf.json": '{"data": {"unifi_firewall_zone": {"external": '
+                '{"name": "External", "site": "default"}}}}\n'
+            },
+            "external_2",
+            False,
+        ),
+        # Only a top-level data block is a lookup: neither a resource nor a
+        # block nested inside one is reused or takes a data address.
+        (
+            {
+                "main.tf": 'resource "unifi_firewall_zone" "external" {\n'
+                '  name = "External"\n' + _SITE + "}\n"
+                'resource "unifi_firewall_group" "edge" {\n'
+                + _ZONE_LOOKUP.format(label="edge", rest=_SITE)
+                + "}\n"
+            },
+            "external",
+            False,
+        ),
+        # Another data type's label does not take this one's address.
+        (
+            {"main.tf": 'data "unifi_network" "external" {\n  name = "LAN"\n}\n'},
+            "external",
+            False,
+        ),
+    ],
+)
+def test_appended_lookup_reuses_an_identical_data_block_and_never_duplicates_one(
+    tmp_path: Path, existing: dict[str, str], label: str, reused: bool
+) -> None:
+    """Catches a second data block for one object, or two blocks at one address."""
+    files = {**_reconcile_module(_HEX), **{k: v.encode() for k, v in existing.items()}}
+
+    preview = _render_reconcile(
+        tmp_path,
+        files,
+        state={"unifi_firewall_zone.iot": {"id": _HEX["zone_iot"], "name": "IoT"}},
+        appends={"unifi_firewall_policy.iot_to_lan": (_policy(_HEX), _HEX["policy"])},
+        objects=_reconcile_zones(_HEX),
+    )
+
+    appended = _appended(preview)
+    assert f"zone_id         = data.unifi_firewall_zone.{label}.id," in appended
+    assert ('data "unifi_firewall_zone"' in appended) is not reused
+    if not reused:
+        assert f'data "unifi_firewall_zone" "{label}" {{\n' in appended
+    assert preview.findings == ()
+
+
+def test_a_reused_lookup_does_not_stop_the_next_object_getting_one(tmp_path: Path) -> None:
+    """Catches the first reused data block ending the search for every later object."""
+    files = {
+        **_reconcile_module(_HEX),
+        "main.tf": b'data "unifi_firewall_zone" "inside" {\n  name = "Internal"\n'
+        + _SITE.encode()
+        + b"}\n",
+    }
+    source = {"matching_target": "NETWORK", "zone_id": _HEX["zone_internal"]}
+
+    preview = _render_reconcile(
+        tmp_path,
+        files,
+        state={},
+        appends={
+            "unifi_firewall_policy.iot_to_lan": (
+                {**_policy(_HEX), "source": source},
+                _HEX["policy"],
+            )
+        },
+        objects=_reconcile_zones(_HEX),
+    )
+
+    appended = _appended(preview)
+    assert "zone_id         = data.unifi_firewall_zone.inside.id," in appended
+    assert "zone_id         = data.unifi_firewall_zone.external.id," in appended
+    assert preview.findings == ()
+
+
+@pytest.mark.parametrize("ids", [_HEX, _UUID], ids=["hex", "uuid"])
+def test_appended_resources_that_would_form_a_cycle_keep_one_literal(
+    tmp_path: Path, ids: dict[str, str]
+) -> None:
+    """Catches appending a network and its zone that reference each other."""
+    preview = _render_reconcile(
+        tmp_path,
+        {"main.tf": b'terraform {}\n'},
+        state={},
+        appends={
+            "unifi_network.iot": (
+                {"name": "IoT", "purpose": "corporate", "firewall_zone_id": ids["zone_iot"]},
+                ids["net_iot"],
+            ),
+            "unifi_firewall_zone.iot": (
+                {"name": "IoT", "network_ids": [ids["net_iot"]]},
+                ids["zone_iot"],
+            ),
+        },
+        objects=_reconcile_zones(ids),
+    )
+
+    # The network's zone is the backlink, so it is the edge that stays literal.
+    assert _appended(preview) == (
+        "# ubitofu: reconcile-preview v1\n\n"
+        'resource "unifi_firewall_zone" "iot" {\n'
+        '  name        = "IoT"\n'
+        "  network_ids = [\n"
+        "    unifi_network.iot.id,\n"
+        "  ]\n"
+        "}\n"
+        "import {\n"
+        "  to = unifi_firewall_zone.iot\n"
+        f'  id = "{ids["zone_iot"]}"\n'
+        "}\n"
+        'resource "unifi_network" "iot" {\n'
+        f'  firewall_zone_id = "{ids["zone_iot"]}"\n'
+        '  name             = "IoT"\n'
+        '  purpose          = "corporate"\n'
+        "}\n"
+        "import {\n"
+        "  to = unifi_network.iot\n"
+        f'  id = "{ids["net_iot"]}"\n'
+        "}\n"
+    )
+    assert _found(preview) == [
+        ("reference_cycle_broken", "unifi_network.iot", (("firewall_zone_id",),))
+    ]
+
+
+@pytest.mark.parametrize("ids", [_HEX, _UUID], ids=["hex", "uuid"])
+def test_appended_unmapped_id_stays_literal_and_reaches_the_receipt(
+    tmp_path: Path, ids: dict[str, str]
+) -> None:
+    """Catches a literal id reconcile keeps without the receipt saying where."""
+    preview = _render_reconcile(
+        tmp_path,
+        _reconcile_module(ids),
+        state={"unifi_firewall_zone.iot": {"id": ids["zone_iot"], "name": "IoT"}},
+        appends={
+            "unifi_firewall_policy.iot_to_lan": (
+                _policy(ids, destination="stale"),
+                ids["policy"],
+            )
+        },
+        objects=_reconcile_zones(ids),
+    )
+
+    assert f'zone_id         = "{ids["stale"]}",' in _appended(preview)
+    receipt = json.loads(render_json(reconcile_outcome(preview)))
+    assert [
+        (item["reason_code"], item["severity"], item.get("address"), item["attribute_paths"])
+        for item in receipt["outcome"]["items"]
+        if item["reason_code"] != "live_resource_new"
+    ] == [
+        (
+            "unmapped_object_id",
+            "warning",
+            "unifi_firewall_policy.iot_to_lan",
+            [["destination", "zone_id"]],
+        )
+    ]
+    assert receipt["outcome"]["blocked"] is False
+
+
+def test_appended_import_ids_stay_literal_and_unreported(tmp_path: Path) -> None:
+    """Catches reporting the composite import id reconcile must write as it is."""
+    network, peer = _HEX["net_wg"], _HEX["peer"]
+
+    # Another file's import block spans the same offsets as the appended
+    # resource, and must not hide its finding.
+    padded = b"import {\n  to = unifi_firewall_group.padding\n  id = \"padding\"\n" + (
+        b"  # padding\n" * 40
+    ) + b"}\n"
+    preview = _render_reconcile(
+        tmp_path,
+        {"main.tf": b'terraform {}\n', "a.tf": padded},
+        state={},
+        appends={
+            "unifi_wireguard_peer.laptop": (
+                {"name": "laptop", "network_id": network, "interface_ip": "192.0.2.2"},
+                f"{network}:{peer}",
+            )
+        },
+        objects=[],
+    )
+
+    assert f'id = "{network}:{peer}"' in _appended(preview)
+    assert _found(preview) == [
+        ("unmapped_object_id", "unifi_wireguard_peer.laptop", (("network_id",),))
+    ]
+
+
+@pytest.mark.skipif(
+    not os.environ.get("UBITOFU_TEST_PROVIDER_PLUGIN_DIR") or shutil.which("tofu") is None,
+    reason="needs tofu and a local provider plugin directory",
+)
+@pytest.mark.parametrize("ids", [_HEX, _UUID], ids=["hex", "uuid"])
+def test_appended_references_resolve_without_cycles_in_tofu_validate(
+    tmp_path: Path, ids: dict[str, str]
+) -> None:
+    """Catches an appended reference OpenTofu cannot resolve, or a cycle it rejects.
+
+    Offline by construction, like the generated module's validate test.
+    """
+    files = {
+        **_reconcile_module(ids),
+        "providers.tf": (
+            b"terraform {\n  required_providers {\n    unifi = {\n"
+            b'      source = "registry.terraform.io/jamesbraid/unifi"\n    }\n  }\n}\n'
+        ),
+    }
+    # A new guest network and its zone point at each other; the policy points
+    # at a managed zone and a built-in one.
+    guest_zone = ids["zone_internal"]
+    preview = _render_reconcile(
+        tmp_path,
+        files,
+        state={"unifi_firewall_zone.iot": {"id": ids["zone_iot"], "name": "IoT"}},
+        appends={
+            "unifi_firewall_policy.iot_to_lan": (_policy(ids), ids["policy"]),
+            "unifi_network.guest": (
+                {"name": "Guest", "purpose": "guest", "firewall_zone_id": guest_zone},
+                ids["net_guest_a"],
+            ),
+            "unifi_firewall_zone.guest": (
+                {"name": "Guest", "network_ids": [ids["net_guest_a"]]},
+                guest_zone,
+            ),
+        },
+        objects=_reconcile_zones(ids),
+    )
+    assert [item.reason_code for item in preview.findings] == ["reference_cycle_broken"]
+    for item in preview.files:
+        assert item.candidate is not None
+        (tmp_path / item.relative_path).write_bytes(item.candidate)
     plugins = os.environ["UBITOFU_TEST_PROVIDER_PLUGIN_DIR"]
     init = subprocess.run(
         ["tofu", "init", "-backend=false", "-input=false", f"-plugin-dir={plugins}"],
