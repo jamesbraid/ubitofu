@@ -74,12 +74,14 @@ Credential sources may be `env` or `op`. With `op`, set `op_vault` and use a
 
 ## Command surface
 
-Version 0.10 exposes seven operations:
+Version 0.10 exposes nine operations:
 
 ```text
 ubitofu generate
 ubitofu reconcile
 ubitofu reconcile --dry-run
+ubitofu rekey
+ubitofu rekey --write
 ubitofu check --plan PLAN
 ubitofu inspect
 ubitofu health snapshot
@@ -155,6 +157,51 @@ Source files must be regular files owned by the worktree owner. Unsupported
 ACLs, extended attributes, file flags, symlinks, stale identities, and unsafe
 paths fail closed. Diagnostics name the affected relative path and the metadata
 fact when the operating system makes it available.
+
+### Follow the Network 11 id re-key
+
+UniFi Network 11 (11.0.83 and later) replaces every object id with a UUID.
+After the upgrade, state, import blocks, and literal ids in HCL still hold the
+old ids. Preview the migration first:
+
+```console
+ubitofu rekey --config config.toml
+```
+
+`rekey` plans with refresh and maps each old id to its new one. The provider
+re-homes most objects itself, which the plan reports as drift whose `id`
+changed. It refuses an object it cannot re-home to exactly one object, such
+as a firewall policy, with a stale-id error. ubitofu then plans around the
+refused addresses and matches each one, and each object the controller
+deleted and recreated, to one controller object by its natural key. A
+firewall policy matches on its name, both zones, and its index. A match must
+be unique on both sides. Anything ambiguous exits 3 and nothing is written.
+
+The receipt lists every mapping and where it came from, every rewrite, every
+id left literal and why, and the commands that finish the job. When it is
+clean, write the HCL:
+
+```console
+ubitofu rekey --write --config config.toml
+```
+
+Import blocks take the new ids, and literal ids become references to their
+own resources, such as `unifi_network.iot.id`. Where a reference would form a
+cycle or the attribute cannot hold one, the new id is written as a literal.
+ubitofu never changes state, so run the listed commands yourself, in order:
+
+```console
+tofu state rm ADDRESS        # each refused object
+tofu import ADDRESS NEW_ID   # each refused object
+tofu apply -refresh-only
+tofu plan
+```
+
+The last plan must report no changes. Run `rekey` again afterwards: it should
+find nothing to map. Objects that depend on a refused one are not planned
+until it is imported again, so the receipt names them and a second run picks
+them up. The `rekey` receipt is the one receipt that names object ids: the
+import commands need them, and committed HCL already holds them.
 
 ### Check a saved plan
 
