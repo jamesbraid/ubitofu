@@ -25,7 +25,7 @@ from typing import Literal, TypeAlias
 
 from .controller import Controller
 from .controller_projection import build_controller_snapshot
-from .enumerator import ControllerObject, enumerate_controller
+from .enumerator import enumerate_controller
 from .errors import TofuExecutionError
 from .id_migration import (
     IdFinding,
@@ -46,6 +46,7 @@ from .outcomes import (
     digest_active_source,
 )
 from .reconcile_model import (
+    ControllerObject,
     ControllerRecord,
     OpenTofuAddress,
     PlanDocument,
