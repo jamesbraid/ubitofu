@@ -2,6 +2,7 @@
 # Copyright (C) 2026 James Braid
 """Strict headers for JSON emitted by the OpenTofu subprocess boundary."""
 
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -26,6 +27,42 @@ _FORMAT_VERSION = re.compile(r"^(\d+)\.(\d+)$")
 class DocumentHeader:
     kind: Literal["plan", "state", "provider_schema"]
     format_version: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class PlanDiagnostic:
+    """One error a plan reported, with the resource address it names, if any."""
+
+    summary: str
+    address: str | None
+
+
+def parse_plan_diagnostics(stream: str) -> tuple[PlanDiagnostic, ...]:
+    """Collect the error diagnostics from a ``plan -json`` message stream.
+
+    Every line is one JSON message. Only diagnostics matter here; a provider
+    that fails to read a resource names its address in the diagnostic.
+    """
+    diagnostics: list[PlanDiagnostic] = []
+    for line in stream.splitlines():
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ExternalDocumentError("plan", "json", "malformed JSON") from error
+        if not isinstance(message, Mapping) or message.get("type") != "diagnostic":
+            continue
+        diagnostic = message.get("diagnostic")
+        if not isinstance(diagnostic, Mapping):
+            raise ExternalDocumentError("plan", "diagnostic", "invalid document")
+        summary = diagnostic.get("summary")
+        address = diagnostic.get("address")
+        if not isinstance(summary, str) or not isinstance(address, str | None):
+            raise ExternalDocumentError("plan", "diagnostic", "invalid document")
+        if diagnostic.get("severity") == "error":
+            diagnostics.append(PlanDiagnostic(summary, address or None))
+    return tuple(diagnostics)
 
 
 def validate_document_header(

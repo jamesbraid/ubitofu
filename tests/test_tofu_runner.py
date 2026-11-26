@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from ubitofu.errors import ExternalDocumentError, TofuExecutionError
+from ubitofu.tofu_json import PlanDiagnostic
 from ubitofu.tofu_runner import TofuRunner
 
 
@@ -282,3 +283,87 @@ def test_show_json_rejects_invalid_plan_documents(tmp_path, stdout):
 
     with pytest.raises(ExternalDocumentError):
         TofuRunner(workdir=tmp_path, _runner=run).show_json(tmp_path / "tf.plan")
+
+
+_REFUSED_STREAM = (
+    Path(__file__).parent / "fixtures" / "rekey" / "refused.plan.jsonl"
+).read_text()
+
+
+def test_plan_diagnostics_reads_the_machine_stream_of_a_failed_plan(tmp_path):
+    """Catches a refused plan reading as an operational failure, or flags going missing."""
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 1, stdout=_REFUSED_STREAM, stderr="")
+
+    plan = tmp_path / "tf.plan"
+    runner = TofuRunner(workdir=tmp_path, _runner=run)
+
+    code, diagnostics = runner.plan_diagnostics(
+        out=plan, exclude=("unifi_wlan.iot", "unifi_firewall_policy.iot_to_lan")
+    )
+
+    assert code == 1
+    assert diagnostics == (
+        PlanDiagnostic("Stale Pre-Network-11 ID", "unifi_firewall_policy.iot_to_lan"),
+    )
+    assert calls[0][0] == [
+        "tofu",
+        "plan",
+        "-input=false",
+        "-detailed-exitcode",
+        "-refresh=true",
+        "-json",
+        f"-out={plan}",
+        "-exclude=unifi_wlan.iot",
+        "-exclude=unifi_firewall_policy.iot_to_lan",
+    ]
+    assert calls[0][1]["umask"] == 0o077
+
+
+@pytest.mark.parametrize("returncode", [0, 2])
+def test_plan_diagnostics_secures_the_plan_it_wrote(tmp_path, returncode):
+    def run(args, **kwargs):
+        out = next(arg.removeprefix("-out=") for arg in args if arg.startswith("-out="))
+        Path(out).write_bytes(b"plan")
+        Path(out).chmod(0o644)
+        return subprocess.CompletedProcess(args, returncode, stdout="", stderr="")
+
+    plan = tmp_path / "tf.plan"
+
+    assert TofuRunner(workdir=tmp_path, _runner=run).plan_diagnostics(out=plan) == (
+        returncode,
+        (),
+    )
+    assert plan.stat().st_mode & 0o777 == 0o600
+
+
+def test_plan_diagnostics_secures_partial_output_when_tofu_itself_fails(tmp_path):
+    def run(args, **kwargs):
+        out = next(arg.removeprefix("-out=") for arg in args if arg.startswith("-out="))
+        Path(out).write_bytes(b"partial")
+        Path(out).chmod(0o644)
+        return subprocess.CompletedProcess(args, 3, stdout="", stderr="crashed")
+
+    plan = tmp_path / "tf.plan"
+
+    with pytest.raises(TofuExecutionError) as caught:
+        TofuRunner(workdir=tmp_path, _runner=run).plan_diagnostics(out=plan)
+    assert (caught.value.command, caught.value.exit_code) == ("plan", 3)
+    assert plan.stat().st_mode & 0o777 == 0o600
+
+
+def test_plan_diagnostics_refuses_a_preexisting_plan_path(tmp_path):
+    calls = []
+    plan = tmp_path / "tf.plan"
+    plan.write_bytes(b"must survive")
+
+    with pytest.raises(TofuExecutionError) as caught:
+        TofuRunner(workdir=tmp_path, _runner=_fake_run(calls)).plan_diagnostics(out=plan)
+
+    assert (caught.value.command, caught.value.exit_code) == ("plan", 2)
+    assert caught.value.reason == "output path already exists"
+    assert plan.read_bytes() == b"must survive"
+    assert calls == []

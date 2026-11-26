@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from .errors import ExternalDocumentError, TofuExecutionError
-from .tofu_json import validate_document_header
+from .tofu_json import PlanDiagnostic, parse_plan_diagnostics, validate_document_header
 
 # Guard by MUTATION, not by "not-plan". Read-only inspection (show, state
 # list/show, providers schema, output) is allowed — incremental mode needs it.
@@ -108,6 +108,26 @@ class TofuRunner:
         if out is not None:
             self._secure_output(out)
         return result.returncode
+
+    def plan_diagnostics(
+        self, *, out: Path, exclude: tuple[str, ...] = ()
+    ) -> tuple[int, tuple[PlanDiagnostic, ...]]:
+        """Plan with machine-readable output and return the errors that stopped it.
+
+        A provider that refuses one object fails the whole plan, and only the
+        diagnostics say which object, so exit 1 is an answer here rather than
+        a failure. *exclude* plans around addresses already known to fail.
+        """
+        if os.path.lexists(out):
+            raise TofuExecutionError("plan", 2, "output path already exists")
+        args = ["plan", "-input=false", "-detailed-exitcode", "-refresh=true", "-json"]
+        args.append(f"-out={out}")
+        args.extend(f"-exclude={address}" for address in exclude)
+        try:
+            result = self._run(args, allowed_exit_codes=frozenset({0, 1, 2}))
+        finally:
+            self._secure_output(out)
+        return result.returncode, parse_plan_diagnostics(result.stdout)
 
     def _json_document(
         self,

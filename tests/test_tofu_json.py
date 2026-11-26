@@ -1024,3 +1024,57 @@ def test_data_source_read_is_not_held_to_the_managed_refresh_rule():
     assert plan.plan_time_live == (
         (parse_opentofu_address("data.unifi_network.lan"), freeze_value({"vlan": 10})),
     )
+
+
+def test_plan_diagnostics_keep_only_errors_and_their_addresses():
+    """Catches warnings or UI messages being read as plan failures."""
+    from ubitofu.tofu_json import PlanDiagnostic, parse_plan_diagnostics
+
+    def message(kind, **diagnostic):
+        body = {"type": kind, "diagnostic": diagnostic} if diagnostic else {"type": kind}
+        return json.dumps(body)
+
+    stream = "\n".join(
+        [
+            message("version"),
+            "",
+            "   ",
+            json.dumps(["not", "a", "message"]),
+            message("diagnostic", severity="warning", summary="Deprecated"),
+            message("diagnostic", severity="error", summary="Broken", address=""),
+            message("diagnostic", severity="error", summary="Stale", address="unifi_wlan.a"),
+            message("diagnostic", severity="error", summary="Unscoped"),
+        ]
+    )
+
+    assert parse_plan_diagnostics(stream) == (
+        PlanDiagnostic("Broken", None),
+        PlanDiagnostic("Stale", "unifi_wlan.a"),
+        PlanDiagnostic("Unscoped", None),
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "field", "reason"),
+    [
+        ("{not json", "json", "malformed JSON"),
+        ('{"type":"diagnostic"}', "diagnostic", "invalid document"),
+        ('{"type":"diagnostic","diagnostic":["x"]}', "diagnostic", "invalid document"),
+        (
+            '{"type":"diagnostic","diagnostic":{"severity":"error"}}',
+            "diagnostic",
+            "invalid document",
+        ),
+        (
+            '{"type":"diagnostic","diagnostic":{"severity":"warning","summary":"s","address":1}}',
+            "diagnostic",
+            "invalid document",
+        ),
+    ],
+)
+def test_plan_diagnostics_reject_malformed_messages(line, field, reason):
+    from ubitofu.tofu_json import parse_plan_diagnostics
+
+    with pytest.raises(ExternalDocumentError) as caught:
+        parse_plan_diagnostics(line)
+    assert (caught.value.kind, caught.value.field, caught.value.reason) == ("plan", field, reason)
