@@ -304,3 +304,12 @@ def test_resource_spec_accepts_composite_or_absent_natural_key():
         "unifi_ok", "rest/ok", "_id", natural_key=composite
     ).natural_key == composite
     assert ResourceSpec("unifi_ok", "rest/ok", "_id", natural_key=None).natural_key is None
+def test_network_zone_membership_is_owned_by_the_zone():
+    assert spec_for_type("unifi_network").reference_backlinks == ("firewall_zone_id",)
+    assert spec_for_type("unifi_firewall_zone").reference_backlinks == ()
+
+
+@pytest.mark.parametrize("backlinks", [("",), ("zone_id", "zone_id")])
+def test_resource_spec_rejects_malformed_reference_backlinks(backlinks):
+    with pytest.raises(ValueError, match="reference backlink"):
+        ResourceSpec("unifi_bad", "rest/bad", "_id", reference_backlinks=backlinks)

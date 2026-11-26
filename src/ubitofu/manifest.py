@@ -50,6 +50,9 @@ class ResourceSpec:
     # UniFi Network 11 does when it moves ObjectIds to UUIDs. Reconcile pairs a
     # state address whose id vanished with an unmanaged record on this key.
     natural_key: NaturalKeyPolicy | None = NaturalKeyPolicy(("name",))
+    # Top-level attributes that mirror a relationship another resource owns.
+    # Generation keeps these literal first when references would form a cycle.
+    reference_backlinks: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "discriminator", _freeze_policy(self.discriminator))
@@ -104,6 +107,10 @@ def _validate_spec(spec: ResourceSpec) -> None:
             or len(set(spec.natural_key.attributes)) != len(spec.natural_key.attributes)
         ):
             raise ValueError("manifest natural key policy is invalid")
+    if any(not name for name in spec.reference_backlinks) or len(
+        set(spec.reference_backlinks)
+    ) != len(spec.reference_backlinks):
+        raise ValueError("manifest reference backlink policy is invalid")
 
 
 def validate_manifest(specs: Iterable[ResourceSpec]) -> tuple[ResourceSpec, ...]:
@@ -120,12 +127,15 @@ def validate_manifest(specs: Iterable[ResourceSpec]) -> tuple[ResourceSpec, ...]
 
 MANIFEST: tuple[ResourceSpec, ...] = (
     # rest/networkconf — one endpoint, five resources, discriminated on purpose
+    # The provider documents a zone as the side that attaches networks, so a
+    # network's firewall_zone_id is the mirror of the zone's network_ids.
     ResourceSpec(
         "unifi_network",
         "rest/networkconf",
         "_id",
         discriminator=_policy({"purpose": "corporate|vlan-only"}),
         controller_fields=(ControllerFieldPolicy(("enabled",), ("enabled",), "bool"),),
+        reference_backlinks=("firewall_zone_id",),
     ),
     ResourceSpec("unifi_wan", "rest/networkconf", "_id",
                  discriminator=_policy({"purpose": "wan"})),

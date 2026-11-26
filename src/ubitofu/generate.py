@@ -21,11 +21,12 @@ from .coverage import (
     collect_coverage_snapshot,
     render_coverage_md,
 )
-from .enumerator import enumerate_controller
+from .enumerator import ControllerObject, enumerate_controller
 from .errors import TofuExecutionError, UbitofuError
 from .file_metadata import inspect_file_metadata, require_supported_metadata
 from .file_transaction import prepare_transaction
 from .hcl_writer import format_owned_hcl, render_resource, render_variables
+from .id_migration import FindingReason, IdFinding
 from .import_emitter import assign_slugs, render_import
 from .module_index import (
     IndexedImport,
@@ -50,6 +51,7 @@ from .reconcile_model import (
     parse_opentofu_address,
 )
 from .reconcile_renderer import ProposedFile
+from .references import managed_object, plan_references, reference_targets
 from .runtime import (
     GENERATION_SCAFFOLD_PATH,
     RuntimeSession,
@@ -214,6 +216,7 @@ class GenerateSnapshot:
     source_identities: tuple[FileIdentity, ...]
     resources: tuple[GeneratedResource, ...]
     detached_sources: tuple[tuple[PurePosixPath, bytes], ...] = ()
+    objects: tuple[ControllerObject, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -300,6 +303,14 @@ def render_generate(snapshot: GenerateSnapshot) -> GeneratePreview:
             continue
         if path not in desired:
             desired[path] = None
+    reference_items: tuple[OutcomeItem, ...] = ()
+    if resource_chunks:
+        try:
+            reference_items = _reference_generated(
+                snapshot, desired, PurePosixPath(f"generated{extension}")
+            )
+        except (OSError, RuntimeError, ValueError):
+            return _blocked_preview(snapshot, "references")
     try:
         reindex_module(
             snapshot.module,
@@ -344,11 +355,84 @@ def render_generate(snapshot: GenerateSnapshot) -> GeneratePreview:
         tuple(item.relative_path for item in candidates),
         tuple((item.relative_path, item.candidate_sha256) for item in candidates),
         snapshot.coverage
+        + reference_items
         + (
             OutcomeItem(
                 "generation_preview", "info", None, "generation preview is ready"
             ),
         ),
+    )
+
+
+_REFERENCE_FINDINGS: dict[FindingReason, tuple[str, str]] = {
+    "unmapped_object_id": ("unmapped_object_id", "object id matches no enumerated object"),
+    "no_data_source": ("unresolvable_object_id", "object id has no provider lookup"),
+    "reference_cycle": (
+        "reference_cycle_broken",
+        "reference cycle keeps an object id literal",
+    ),
+    "ineligible_attribute": (
+        "ineligible_object_id",
+        "object id attribute cannot hold a reference",
+    ),
+}
+
+
+def _reference_generated(
+    snapshot: GenerateSnapshot,
+    desired: dict[PurePosixPath, bytes | None],
+    generated_path: PurePosixPath,
+) -> tuple[OutcomeItem, ...]:
+    """Replace literal ids in *desired* with references and report what stays literal."""
+    module = reindex_module(
+        snapshot.module,
+        tuple(sorted((path, item) for path, item in desired.items() if path.suffix != ".md")),
+    )
+    import_ids = {item.address: item.import_id for item in snapshot.imports}
+    managed = [
+        found
+        for resource in snapshot.resources
+        if (
+            found := managed_object(
+                address=resource.address,
+                resource_type=resource.resource_type,
+                import_id=import_ids.get(resource.address, ""),
+                values=resource.values,
+            )
+        )
+        is not None
+    ]
+    plan = plan_references(
+        module=module,
+        targets=reference_targets(
+            managed=managed, objects=snapshot.objects, schema=snapshot.schema
+        ),
+        schema=snapshot.schema,
+        owners=frozenset(resource.address for resource in snapshot.resources),
+        data_path=generated_path,
+    )
+    for path, candidate in plan.candidates:
+        if path != generated_path:
+            raise ValueError("references rewrote a source generation does not own")
+        desired[path] = candidate
+    # Import ids are literal by design, so only the resource bodies report.
+    return tuple(
+        _reference_item(finding)
+        for finding in plan.findings
+        if finding.source_path == generated_path
+    )
+
+
+def _reference_item(finding: IdFinding) -> OutcomeItem:
+    reason = _REFERENCE_FINDINGS.get(finding.reason)
+    if reason is None:
+        raise ValueError(f"unexpected literal id finding: {finding.reason}")
+    return OutcomeItem(
+        reason[0],
+        "warning",
+        finding.owner,
+        reason[1],
+        attribute_paths=(finding.attribute_path,),
     )
 
 
@@ -702,6 +786,7 @@ def collect_generate_snapshot(
         initial_identities,
         resources,
         detached_sources,
+        tuple(enumeration.objects),
     )
 
 

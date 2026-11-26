@@ -1,0 +1,2788 @@
+{
+ "format_version": "1.0",
+ "provider_schemas": {
+  "registry.terraform.io/jamesbraid/unifi": {
+   "data_source_schemas": {
+    "unifi_ap_group": {
+     "block": {
+      "attributes": {
+       "device_macs": {
+        "computed": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "read": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_client": {
+     "block": {
+      "attributes": {
+       "blocked": {
+        "computed": true,
+        "type": "bool"
+       },
+       "display_name": {
+        "computed": true,
+        "type": "string"
+       },
+       "fixed_ap_mac": {
+        "computed": true,
+        "type": "string"
+       },
+       "fixed_ip": {
+        "computed": true,
+        "type": "string"
+       },
+       "groups": {
+        "computed": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "hostname": {
+        "computed": true,
+        "type": "string"
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "local_dns_record": {
+        "computed": true,
+        "type": "string"
+       },
+       "mac": {
+        "required": true,
+        "type": "string"
+       },
+       "name": {
+        "computed": true,
+        "type": "string"
+       },
+       "network_id": {
+        "computed": true,
+        "type": "string"
+       },
+       "note": {
+        "computed": true,
+        "type": "string"
+       },
+       "qos_rate": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "id": {
+           "computed": true,
+           "type": "string"
+          },
+          "max_down": {
+           "computed": true,
+           "type": "number"
+          },
+          "max_up": {
+           "computed": true,
+           "type": "number"
+          },
+          "name": {
+           "computed": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        }
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "read": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_client_qos_rate": {
+     "block": {
+      "attributes": {
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "qos_rate_max_down": {
+        "computed": true,
+        "type": "number"
+       },
+       "qos_rate_max_up": {
+        "computed": true,
+        "type": "number"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "read": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_firewall_zone": {
+     "block": {
+      "attributes": {
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "network_ids": {
+        "computed": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "read": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "zone_key": {
+        "computed": true,
+        "type": "string"
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_network": {
+     "block": {
+      "attributes": {
+       "auto_scale": {
+        "computed": true,
+        "type": "bool"
+       },
+       "dhcp_guarding": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "enabled": {
+           "computed": true,
+           "type": "bool"
+          },
+          "servers": {
+           "computed": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          }
+         },
+         "nesting_mode": "single"
+        }
+       },
+       "dhcp_relay": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "enabled": {
+           "computed": true,
+           "type": "bool"
+          },
+          "servers": {
+           "computed": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          }
+         },
+         "nesting_mode": "single"
+        }
+       },
+       "dhcp_server": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "boot": {
+           "computed": true,
+           "nested_type": {
+            "attributes": {
+             "enabled": {
+              "computed": true,
+              "type": "bool"
+             },
+             "filename": {
+              "computed": true,
+              "type": "string"
+             },
+             "server": {
+              "computed": true,
+              "type": "string"
+             }
+            },
+            "nesting_mode": "single"
+           }
+          },
+          "conflict_checking": {
+           "computed": true,
+           "type": "bool"
+          },
+          "dns_enabled": {
+           "computed": true,
+           "type": "bool"
+          },
+          "dns_servers": {
+           "computed": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "enabled": {
+           "computed": true,
+           "type": "bool"
+          },
+          "gateway_enabled": {
+           "computed": true,
+           "type": "bool"
+          },
+          "leasetime": {
+           "computed": true,
+           "type": "string"
+          },
+          "ntp_enabled": {
+           "computed": true,
+           "type": "bool"
+          },
+          "ntp_servers": {
+           "computed": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "start": {
+           "computed": true,
+           "type": "string"
+          },
+          "stop": {
+           "computed": true,
+           "type": "string"
+          },
+          "tftp_server": {
+           "computed": true,
+           "type": "string"
+          },
+          "time_offset_enabled": {
+           "computed": true,
+           "type": "bool"
+          },
+          "unifi_controller": {
+           "computed": true,
+           "type": "string"
+          },
+          "wins": {
+           "computed": true,
+           "nested_type": {
+            "attributes": {
+             "addresses": {
+              "computed": true,
+              "type": [
+               "list",
+               "string"
+              ]
+             },
+             "enabled": {
+              "computed": true,
+              "type": "bool"
+             }
+            },
+            "nesting_mode": "single"
+           }
+          },
+          "wpad_url": {
+           "computed": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        }
+       },
+       "dhcp_v6_server": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "dns_auto": {
+           "computed": true,
+           "type": "bool"
+          },
+          "dns_servers": {
+           "computed": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "enabled": {
+           "computed": true,
+           "type": "bool"
+          },
+          "lease": {
+           "computed": true,
+           "type": "number"
+          },
+          "start": {
+           "computed": true,
+           "type": "string"
+          },
+          "stop": {
+           "computed": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        }
+       },
+       "domain_name": {
+        "computed": true,
+        "type": "string"
+       },
+       "enabled": {
+        "computed": true,
+        "type": "bool"
+       },
+       "gateway_type": {
+        "computed": true,
+        "type": "string"
+       },
+       "id": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "igmp_snooping": {
+        "computed": true,
+        "type": "bool"
+       },
+       "internet_access": {
+        "computed": true,
+        "type": "bool"
+       },
+       "ip_aliases": {
+        "computed": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "ipv6_aliases": {
+        "computed": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "ipv6_interface_type": {
+        "computed": true,
+        "type": "string"
+       },
+       "ipv6_pd_interface": {
+        "computed": true,
+        "type": "string"
+       },
+       "ipv6_pd_prefixid": {
+        "computed": true,
+        "type": "string"
+       },
+       "ipv6_pd_start": {
+        "computed": true,
+        "type": "string"
+       },
+       "ipv6_pd_stop": {
+        "computed": true,
+        "type": "string"
+       },
+       "ipv6_ra": {
+        "computed": true,
+        "type": "bool"
+       },
+       "ipv6_ra_preferred_lifetime": {
+        "computed": true,
+        "type": "string"
+       },
+       "ipv6_ra_priority": {
+        "computed": true,
+        "type": "string"
+       },
+       "ipv6_ra_valid_lifetime": {
+        "computed": true,
+        "type": "string"
+       },
+       "ipv6_static_subnet": {
+        "computed": true,
+        "type": "string"
+       },
+       "lte_lan": {
+        "computed": true,
+        "type": "bool"
+       },
+       "multicast_dns": {
+        "computed": true,
+        "type": "bool"
+       },
+       "name": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "nat_outbound_ip_addresses": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "ip_address": {
+           "computed": true,
+           "type": "string"
+          },
+          "ip_address_pool": {
+           "computed": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "mode": {
+           "computed": true,
+           "type": "string"
+          },
+          "wan_network_group": {
+           "computed": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "list"
+        }
+       },
+       "network_group": {
+        "computed": true,
+        "type": "string"
+       },
+       "network_isolation": {
+        "computed": true,
+        "type": "bool"
+       },
+       "purpose": {
+        "computed": true,
+        "type": "string"
+       },
+       "setting_preference": {
+        "computed": true,
+        "type": "string"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "subnet": {
+        "computed": true,
+        "type": "string"
+       },
+       "third_party_gateway": {
+        "computed": true,
+        "type": "bool"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "read": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "vlan": {
+        "computed": true,
+        "type": "number"
+       },
+       "wan_dns": {
+        "computed": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "wan_egress_qos": {
+        "computed": true,
+        "type": "number"
+       },
+       "wan_gateway": {
+        "computed": true,
+        "type": "string"
+       },
+       "wan_gateway_v6": {
+        "computed": true,
+        "type": "string"
+       },
+       "wan_ip": {
+        "computed": true,
+        "type": "string"
+       },
+       "wan_netmask": {
+        "computed": true,
+        "type": "string"
+       },
+       "wan_network_group": {
+        "computed": true,
+        "type": "string"
+       },
+       "wan_type": {
+        "computed": true,
+        "type": "string"
+       },
+       "wan_type_v6": {
+        "computed": true,
+        "type": "string"
+       },
+       "wan_username": {
+        "computed": true,
+        "type": "string"
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_radius_profile": {
+     "block": {
+      "attributes": {
+       "accounting_enabled": {
+        "computed": true,
+        "type": "bool"
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "interim_update_enabled": {
+        "computed": true,
+        "type": "bool"
+       },
+       "interim_update_interval": {
+        "computed": true,
+        "type": "string"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "read": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "use_usg_acct_server": {
+        "computed": true,
+        "type": "bool"
+       },
+       "use_usg_auth_server": {
+        "computed": true,
+        "type": "bool"
+       },
+       "vlan_enabled": {
+        "computed": true,
+        "type": "bool"
+       },
+       "vlan_wlan_mode": {
+        "computed": true,
+        "type": "string"
+       }
+      }
+     },
+     "version": 0
+    }
+   },
+   "resource_schemas": {
+    "unifi_client_qos_rate": {
+     "block": {
+      "attributes": {
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "qos_rate_max_down": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "qos_rate_max_up": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "create": {
+           "optional": true,
+           "type": "string"
+          },
+          "delete": {
+           "optional": true,
+           "type": "string"
+          },
+          "read": {
+           "optional": true,
+           "type": "string"
+          },
+          "update": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_device": {
+     "block": {
+      "attributes": {
+       "adopted": {
+        "computed": true,
+        "type": "bool"
+       },
+       "allow_adoption": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "bandsteering_mode": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "config_network": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "bonding_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "dns1": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "dns2": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "dnssuffix": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "gateway": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "ip": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "netmask": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "type": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "disabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "flowctrl_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "forget_on_destroy": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "jumboframe_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "lcm_brightness": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "lcm_brightness_override": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "lcm_idle_timeout": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "lcm_idle_timeout_override": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "lcm_night_mode_begins": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "lcm_night_mode_ends": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "led_override": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "led_override_color": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "led_override_color_brightness": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "locked": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "mac": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "mesh_sta_vap_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "mgmt_network_id": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "model": {
+        "computed": true,
+        "type": "string"
+       },
+       "name": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "outdoor_mode_override": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "outlet_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "outlet_overrides": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "cycle_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "index": {
+           "required": true,
+           "type": "number"
+          },
+          "name": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "relay_state": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          }
+         },
+         "nesting_mode": "list"
+        },
+        "optional": true
+       },
+       "poe_mode": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "radio_table": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "antenna_gain": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          },
+          "antenna_id": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          },
+          "channel": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "dfs": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "hard_noise_floor_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "ht": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          },
+          "loadbalance_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "maxsta": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          },
+          "min_rssi": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          },
+          "min_rssi_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "name": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "radio": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "sens_level": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          },
+          "sens_level_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "tx_power": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "tx_power_mode": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "vwire_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          }
+         },
+         "nesting_mode": "list"
+        },
+        "optional": true
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "state": {
+        "computed": true,
+        "type": "number"
+       },
+       "stp_priority": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "stp_version": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "switch_vlan_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "create": {
+           "optional": true,
+           "type": "string"
+          },
+          "delete": {
+           "optional": true,
+           "type": "string"
+          },
+          "read": {
+           "optional": true,
+           "type": "string"
+          },
+          "update": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "type": {
+        "computed": true,
+        "type": "string"
+       },
+       "volume": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "x_baresip_password": {
+        "computed": true,
+        "optional": true,
+        "sensitive": true,
+        "type": "string"
+       }
+      },
+      "block_types": {
+       "port_override": {
+        "block": {
+         "attributes": {
+          "aggregate_members": {
+           "optional": true,
+           "type": [
+            "list",
+            "number"
+           ]
+          },
+          "autoneg": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "dot1x_ctrl": {
+           "optional": true,
+           "type": "string"
+          },
+          "dot1x_idle_timeout": {
+           "optional": true,
+           "type": "string"
+          },
+          "egress_rate_limit_kbps": {
+           "optional": true,
+           "type": "number"
+          },
+          "egress_rate_limit_kbps_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "excluded_networkconf_ids": {
+           "optional": true,
+           "type": [
+            "set",
+            "string"
+           ]
+          },
+          "fec_mode": {
+           "optional": true,
+           "type": "string"
+          },
+          "flow_control_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "forward": {
+           "optional": true,
+           "type": "string"
+          },
+          "full_duplex": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "index": {
+           "required": true,
+           "type": "number"
+          },
+          "isolation": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "lldpmed_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "lldpmed_notify_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "mirror_port_idx": {
+           "optional": true,
+           "type": "number"
+          },
+          "multicast_router_networkconf_ids": {
+           "optional": true,
+           "type": [
+            "set",
+            "string"
+           ]
+          },
+          "name": {
+           "optional": true,
+           "type": "string"
+          },
+          "native_networkconf_id": {
+           "optional": true,
+           "type": "string"
+          },
+          "op_mode": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "poe_mode": {
+           "optional": true,
+           "type": "string"
+          },
+          "port_keepalive_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "port_profile_id": {
+           "optional": true,
+           "type": "string"
+          },
+          "port_security_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "port_security_mac_address": {
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "priority_queue1_level": {
+           "optional": true,
+           "type": "number"
+          },
+          "priority_queue2_level": {
+           "optional": true,
+           "type": "number"
+          },
+          "priority_queue3_level": {
+           "optional": true,
+           "type": "number"
+          },
+          "priority_queue4_level": {
+           "optional": true,
+           "type": "number"
+          },
+          "setting_preference": {
+           "optional": true,
+           "type": "string"
+          },
+          "speed": {
+           "optional": true,
+           "type": "number"
+          },
+          "stormctrl_bcast_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "stormctrl_bcast_level": {
+           "optional": true,
+           "type": "number"
+          },
+          "stormctrl_bcast_rate": {
+           "optional": true,
+           "type": "number"
+          },
+          "stormctrl_mcast_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "stormctrl_mcast_level": {
+           "optional": true,
+           "type": "number"
+          },
+          "stormctrl_mcast_rate": {
+           "optional": true,
+           "type": "number"
+          },
+          "stormctrl_type": {
+           "optional": true,
+           "type": "string"
+          },
+          "stormctrl_ucast_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "stormctrl_ucast_level": {
+           "optional": true,
+           "type": "number"
+          },
+          "stormctrl_ucast_rate": {
+           "optional": true,
+           "type": "number"
+          },
+          "stp_port_mode": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "tagged_networkconf_ids": {
+           "optional": true,
+           "type": [
+            "set",
+            "string"
+           ]
+          },
+          "tagged_vlan_mgmt": {
+           "optional": true,
+           "type": "string"
+          },
+          "voice_networkconf_id": {
+           "optional": true,
+           "type": "string"
+          }
+         }
+        },
+        "nesting_mode": "set"
+       }
+      }
+     },
+     "version": 3
+    },
+    "unifi_firewall_policy": {
+     "block": {
+      "attributes": {
+       "action": {
+        "required": true,
+        "type": "string"
+       },
+       "connection_state_type": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "connection_states": {
+        "computed": true,
+        "optional": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "create_allow_respond": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "destination": {
+        "nested_type": {
+         "attributes": {
+          "client_macs": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "ip_group_id": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "ips": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "match_mac": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "match_opposite_ips": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "match_opposite_networks": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "match_opposite_ports": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "matching_target": {
+           "required": true,
+           "type": "string"
+          },
+          "matching_target_type": {
+           "computed": true,
+           "type": "string"
+          },
+          "network_ids": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "port": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "port_group_id": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "port_matching_type": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "web_domains": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "zone_id": {
+           "required": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "required": true
+       },
+       "enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "icmp_typename": {
+        "computed": true,
+        "type": "string"
+       },
+       "icmp_v6_typename": {
+        "computed": true,
+        "type": "string"
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "index": {
+        "computed": true,
+        "type": "number"
+       },
+       "ip_version": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "logging": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "protocol": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "schedule": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "date": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "date_end": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "date_start": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "mode": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "repeat_on_days": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "time_all_day": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "time_range_end": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "time_range_start": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "source": {
+        "nested_type": {
+         "attributes": {
+          "client_macs": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "ip_group_id": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "ips": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "match_mac": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "match_opposite_ips": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "match_opposite_networks": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "match_opposite_ports": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "matching_target": {
+           "required": true,
+           "type": "string"
+          },
+          "matching_target_type": {
+           "computed": true,
+           "type": "string"
+          },
+          "network_ids": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "port": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "port_group_id": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "port_matching_type": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "web_domains": {
+           "computed": true,
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "zone_id": {
+           "required": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "required": true
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "create": {
+           "optional": true,
+           "type": "string"
+          },
+          "delete": {
+           "optional": true,
+           "type": "string"
+          },
+          "read": {
+           "optional": true,
+           "type": "string"
+          },
+          "update": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       }
+      }
+     },
+     "version": 1
+    },
+    "unifi_firewall_zone": {
+     "block": {
+      "attributes": {
+       "default_zone": {
+        "computed": true,
+        "type": "bool"
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "network_ids": {
+        "computed": true,
+        "optional": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "create": {
+           "optional": true,
+           "type": "string"
+          },
+          "delete": {
+           "optional": true,
+           "type": "string"
+          },
+          "read": {
+           "optional": true,
+           "type": "string"
+          },
+          "update": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "zone_key": {
+        "computed": true,
+        "type": "string"
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_network": {
+     "block": {
+      "attributes": {
+       "auto_scale": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "dhcp_guarding": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "servers": {
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "dhcp_relay": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "servers": {
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "dhcp_server": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "boot": {
+           "computed": true,
+           "nested_type": {
+            "attributes": {
+             "enabled": {
+              "computed": true,
+              "optional": true,
+              "type": "bool"
+             },
+             "filename": {
+              "computed": true,
+              "optional": true,
+              "type": "string"
+             },
+             "server": {
+              "computed": true,
+              "optional": true,
+              "type": "string"
+             }
+            },
+            "nesting_mode": "single"
+           },
+           "optional": true
+          },
+          "conflict_checking": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "dns_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "dns_servers": {
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "gateway_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "leasetime": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "ntp_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "ntp_servers": {
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "start": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "stop": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "tftp_server": {
+           "optional": true,
+           "type": "string"
+          },
+          "time_offset_enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "unifi_controller": {
+           "optional": true,
+           "type": "string"
+          },
+          "wins": {
+           "computed": true,
+           "nested_type": {
+            "attributes": {
+             "addresses": {
+              "optional": true,
+              "type": [
+               "list",
+               "string"
+              ]
+             },
+             "enabled": {
+              "computed": true,
+              "optional": true,
+              "type": "bool"
+             }
+            },
+            "nesting_mode": "single"
+           },
+           "optional": true
+          },
+          "wpad_url": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "dhcp_v6_server": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "dns_auto": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "dns_servers": {
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "lease": {
+           "optional": true,
+           "type": "number"
+          },
+          "start": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "stop": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "domain_name": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "firewall_zone_id": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "gateway_type": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "igmp_snooping": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "internet_access": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "ip_aliases": {
+        "computed": true,
+        "optional": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "ipv6_aliases": {
+        "computed": true,
+        "optional": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "ipv6_client_address_assignment": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_interface_type": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_pd_auto_prefixid_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "ipv6_pd_interface": {
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_pd_prefixid": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_pd_start": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_pd_stop": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_ra": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "ipv6_ra_preferred_lifetime": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_ra_priority": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_ra_valid_lifetime": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "ipv6_static_subnet": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "lte_lan": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "multicast_dns": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "nat_outbound_ip_addresses": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "ip_address": {
+           "optional": true,
+           "type": "string"
+          },
+          "ip_address_pool": {
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          },
+          "mode": {
+           "optional": true,
+           "type": "string"
+          },
+          "wan_network_group": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "list"
+        },
+        "optional": true
+       },
+       "network_isolation": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "purpose": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "setting_preference": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "subnet": {
+        "optional": true,
+        "type": "string"
+       },
+       "third_party_gateway": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "create": {
+           "optional": true,
+           "type": "string"
+          },
+          "delete": {
+           "optional": true,
+           "type": "string"
+          },
+          "read": {
+           "optional": true,
+           "type": "string"
+          },
+          "update": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "vlan": {
+        "optional": true,
+        "type": "number"
+       }
+      }
+     },
+     "version": 1
+    },
+    "unifi_vpn_server": {
+     "block": {
+      "attributes": {
+       "dns": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "servers": {
+           "optional": true,
+           "type": [
+            "list",
+            "string"
+           ]
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "l2tp": {
+        "nested_type": {
+         "attributes": {
+          "allow_weak_ciphers": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "pre_shared_key": {
+           "required": true,
+           "sensitive": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "openvpn": {
+        "nested_type": {
+         "attributes": {
+          "auth_key": {
+           "computed": true,
+           "sensitive": true,
+           "type": "string"
+          },
+          "ca_crt": {
+           "computed": true,
+           "sensitive": true,
+           "type": "string"
+          },
+          "ca_key": {
+           "computed": true,
+           "sensitive": true,
+           "type": "string"
+          },
+          "dh_key": {
+           "computed": true,
+           "sensitive": true,
+           "type": "string"
+          },
+          "encryption_cipher": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "mode": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "port": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          },
+          "server_crt": {
+           "computed": true,
+           "sensitive": true,
+           "type": "string"
+          },
+          "server_key": {
+           "computed": true,
+           "sensitive": true,
+           "type": "string"
+          },
+          "shared_client_crt": {
+           "computed": true,
+           "sensitive": true,
+           "type": "string"
+          },
+          "shared_client_key": {
+           "computed": true,
+           "sensitive": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "radiusprofile_id": {
+        "optional": true,
+        "type": "string"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "subnet": {
+        "required": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "create": {
+           "optional": true,
+           "type": "string"
+          },
+          "delete": {
+           "optional": true,
+           "type": "string"
+          },
+          "read": {
+           "optional": true,
+           "type": "string"
+          },
+          "update": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "wan": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "interface": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "ip": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "wireguard": {
+        "nested_type": {
+         "attributes": {
+          "port": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          },
+          "private_key": {
+           "computed": true,
+           "optional": true,
+           "sensitive": true,
+           "type": "string"
+          },
+          "public_key": {
+           "computed": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_wireguard_peer": {
+     "block": {
+      "attributes": {
+       "allowed_ips": {
+        "computed": true,
+        "optional": true,
+        "type": [
+         "list",
+         "string"
+        ]
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "interface_ip": {
+        "required": true,
+        "type": "string"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "network_id": {
+        "required": true,
+        "type": "string"
+       },
+       "public_key": {
+        "required": true,
+        "type": "string"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "create": {
+           "optional": true,
+           "type": "string"
+          },
+          "delete": {
+           "optional": true,
+           "type": "string"
+          },
+          "read": {
+           "optional": true,
+           "type": "string"
+          },
+          "update": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       }
+      }
+     },
+     "version": 0
+    },
+    "unifi_wlan": {
+     "block": {
+      "attributes": {
+       "ap_group_ids": {
+        "computed": true,
+        "optional": true,
+        "type": [
+         "set",
+         "string"
+        ]
+       },
+       "ap_group_mode": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "bc_filter_list": {
+        "computed": true,
+        "optional": true,
+        "type": [
+         "set",
+         "string"
+        ]
+       },
+       "bss_transition": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "dtim_6e": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "dtim_mode": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "dtim_na": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "dtim_ng": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "enhanced_iot": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "fast_roaming_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "group_rekey": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "hide_ssid": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "hotspot2conf_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "iapp_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "id": {
+        "computed": true,
+        "type": "string"
+       },
+       "is_guest": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "l2_isolation": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "mac_filter": {
+        "computed": true,
+        "nested_type": {
+         "attributes": {
+          "enabled": {
+           "computed": true,
+           "optional": true,
+           "type": "bool"
+          },
+          "list": {
+           "optional": true,
+           "type": [
+            "set",
+            "string"
+           ]
+          },
+          "policy": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "minimum_data_rate_2g_kbps": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "minimum_data_rate_5g_kbps": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "minrate_setting_preference": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "mlo_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "multicast_enhance": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "name": {
+        "required": true,
+        "type": "string"
+       },
+       "nas_identifier_type": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "network_id": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "no2ghz_oui": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "passphrase": {
+        "optional": true,
+        "sensitive": true,
+        "type": "string"
+       },
+       "passphrase_wo": {
+        "optional": true,
+        "sensitive": true,
+        "type": "string",
+        "write_only": true
+       },
+       "pmf_mode": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "private_preshared_keys": {
+        "nested_type": {
+         "attributes": {
+          "network_id": {
+           "computed": true,
+           "optional": true,
+           "type": "string"
+          },
+          "password": {
+           "required": true,
+           "sensitive": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "list"
+        },
+        "optional": true
+       },
+       "private_preshared_keys_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "proxy_arp": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "radius_mac_auth_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "radius_profile_id": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "roaming_assistant_6e_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "roaming_assistant_6e_rssi": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "roaming_assistant_na_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "roaming_assistant_na_rssi": {
+        "computed": true,
+        "optional": true,
+        "type": "number"
+       },
+       "security": {
+        "required": true,
+        "type": "string"
+       },
+       "site": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "timeouts": {
+        "nested_type": {
+         "attributes": {
+          "create": {
+           "optional": true,
+           "type": "string"
+          },
+          "delete": {
+           "optional": true,
+           "type": "string"
+          },
+          "read": {
+           "optional": true,
+           "type": "string"
+          },
+          "update": {
+           "optional": true,
+           "type": "string"
+          }
+         },
+         "nesting_mode": "single"
+        },
+        "optional": true
+       },
+       "uapsd": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "user_group_id": {
+        "required": true,
+        "type": "string"
+       },
+       "vlan": {
+        "optional": true,
+        "type": "number"
+       },
+       "vlan_enabled": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "wlan_band": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "wlan_bands": {
+        "computed": true,
+        "optional": true,
+        "type": [
+         "set",
+         "string"
+        ]
+       },
+       "wpa3_enhanced_192": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "wpa3_fast_roaming": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "wpa3_support": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "wpa3_transition": {
+        "computed": true,
+        "optional": true,
+        "type": "bool"
+       },
+       "wpa_enc": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       },
+       "wpa_mode": {
+        "computed": true,
+        "optional": true,
+        "type": "string"
+       }
+      },
+      "block_types": {
+       "schedule": {
+        "block": {
+         "attributes": {
+          "day_of_week": {
+           "required": true,
+           "type": "string"
+          },
+          "duration": {
+           "required": true,
+           "type": "string"
+          },
+          "name": {
+           "optional": true,
+           "type": "string"
+          },
+          "start_hour": {
+           "required": true,
+           "type": "number"
+          },
+          "start_minute": {
+           "computed": true,
+           "optional": true,
+           "type": "number"
+          }
+         }
+        },
+        "nesting_mode": "list"
+       }
+      }
+     },
+     "version": 1
+    }
+   }
+  }
+ }
+}

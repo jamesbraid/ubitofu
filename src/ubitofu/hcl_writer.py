@@ -181,6 +181,12 @@ def render_resource(
     return f"resource {_q(resource_type)} {_q(slug)} {{\n{body}}}\n"
 
 
+def render_data(data_type: str, slug: str, attrs: dict[str, object]) -> str:
+    """Render a single data block whose arguments are plain values."""
+    body = "".join(_assignment_lines(attrs, 1))
+    return f"data {_q(data_type)} {_q(slug)} {{\n{body}}}\n"
+
+
 def render_variables(var_names: list[str]) -> str:
     """Render sensitive string variable declarations, sorted by name.
 

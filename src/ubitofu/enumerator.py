@@ -34,12 +34,30 @@ class EnumerationExclusion:
             raise ValueError("enumeration exclusion count must be positive")
 
 
+@dataclass(frozen=True)
+class ControllerObject:
+    """One object of an object-id keyed endpoint, whether it is imported or not.
+
+    Generated HCL points at other objects by reference. An imported object is
+    referenced through its resource; one that is not, such as a built-in
+    firewall zone, can still be found by a provider data source, which needs
+    its name and the manifest types its endpoint backs.
+    """
+
+    endpoint: str
+    resource_types: tuple[str, ...]
+    object_id: str
+    name: str | None
+    site: str
+
+
 @dataclass
 class EnumerationResult:
     targets: list[ImportTarget] = field(default_factory=list)
     accepted_exclusions: list[EnumerationExclusion] = field(default_factory=list)
     records: list[ControllerRecord] = field(default_factory=list)
     covered_resource_types: list[str] = field(default_factory=list)
+    objects: list[ControllerObject] = field(default_factory=list)
 
 
 _ALIAS_SKIP = {"unifi_account"}  # rest/account alias — unifi_radius_user wins
@@ -249,6 +267,8 @@ def enumerate_controller(
         collection = ctl.collection(spec.endpoint)
         if capture_records:
             result.covered_resource_types.append(spec.resource_type)
+            if spec.id_rule in {"_id", "site:_id"}:
+                _capture_objects(result.objects, specs, spec.endpoint, collection, ctl.site)
         for obj in collection:
             if not matches(obj, spec):
                 continue
@@ -281,6 +301,39 @@ def enumerate_controller(
             )
         )
     return result
+
+
+def _capture_objects(
+    objects: list[ControllerObject],
+    specs: list[ResourceSpec],
+    endpoint: str,
+    collection: list[dict[str, object]],
+    site: str,
+) -> None:
+    # Several specs share rest/networkconf, so each endpoint is captured once.
+    if any(item.endpoint == endpoint for item in objects):
+        return
+    resource_types = tuple(
+        sorted(
+            spec.resource_type
+            for spec in specs
+            if spec.endpoint == endpoint and spec.resource_type not in _ALIAS_SKIP
+        )
+    )
+    for obj in collection:
+        object_id = obj.get("_id") or obj.get("id")
+        if not isinstance(object_id, str) or not object_id:
+            continue
+        name = obj.get("name")
+        objects.append(
+            ControllerObject(
+                endpoint,
+                resource_types,
+                object_id,
+                name if isinstance(name, str) and name else None,
+                site,
+            )
+        )
 
 
 def _controller_record(

@@ -7,7 +7,7 @@ import pytest
 
 from ubitofu.cleaner import VarRef
 from ubitofu.errors import TofuExecutionError
-from ubitofu.hcl_writer import render_resource, tofu_fmt
+from ubitofu.hcl_writer import render_data, render_resource, tofu_fmt
 
 
 def test_render_resource_is_a_pure_in_memory_renderer(monkeypatch):
@@ -151,6 +151,15 @@ def test_matches_golden_network(fixtures_dir):
     })
     expected = (fixtures_dir / "golden" / "network_nested.tf").read_text()
     assert hcl == expected
+
+
+def test_render_data_aligns_quoted_lookup_arguments():
+    assert render_data("unifi_firewall_zone", "internal", {"name": 'In"ternal', "site": "x"}) == (
+        'data "unifi_firewall_zone" "internal" {\n'
+        '  name = "In\\"ternal"\n'
+        '  site = "x"\n'
+        "}\n"
+    )
 
 
 def test_render_variables_declarations():
