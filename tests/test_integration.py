@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 from pathlib import PurePosixPath
@@ -22,6 +23,7 @@ from ubitofu.file_transaction import prepare_transaction
 from ubitofu.generate import GeneratedResource, GenerateSnapshot, render_generate
 from ubitofu.manifest import spec_for_type
 from ubitofu.module_index import IndexedImport, ModuleIndex, index_effective_module
+from ubitofu.outcomes import decode_receipt, reconcile_outcome, render_json
 from ubitofu.reconcile_model import (
     ActionVector,
     ControllerSnapshot,
@@ -223,6 +225,169 @@ def test_unrelated_local_blocker_retains_device_deletion_reason_but_suppresses_w
     }
     assert preview.changed_paths == ()
     assert preview.files == ()
+
+
+_OBJECT_ID = "6a9d37ad3346f05e9f31f324"
+_UUID = "be351093-c3ce-4de3-a7f5-b03486a68206"
+_ZONE_SCHEMA = {
+    "format_version": "1.0",
+    "provider_schemas": {
+        "registry.opentofu.org/example/unifi": {
+            "resource_schemas": {
+                "unifi_firewall_zone": {
+                    "block": {
+                        "attributes": {
+                            "id": {"type": "string", "computed": True},
+                            "name": {"type": "string", "required": True},
+                            "network_ids": {"type": ["list", "string"], "optional": True},
+                        }
+                    }
+                }
+            }
+        }
+    },
+}
+
+
+def _zone_change(actions, before, after):
+    return {
+        "address": "unifi_firewall_zone.iot",
+        "mode": "managed",
+        "type": "unifi_firewall_zone",
+        "name": "iot",
+        "change": {
+            "actions": actions,
+            "before": before,
+            "after": after,
+            "after_unknown": {"id": True} if after is not None and "id" not in after else {},
+            "before_sensitive": {} if before is not None else False,
+            "after_sensitive": {} if after is not None else False,
+        },
+    }
+
+
+def _reconcile_zone(tmp_path, plan_document):
+    source = (
+        b'resource "unifi_firewall_zone" "iot" {\n'
+        b'  name        = "iot"\n'
+        b'  network_ids = ["6a9d37ad3346f05e9f31f325"]\n'
+        b"}\n"
+    )
+    (tmp_path / "main.tf").write_bytes(source)
+    module = index_effective_module(workdir=tmp_path)
+    plan = parse_plan_document(plan_document)
+    schema = parse_provider_schema(_ZONE_SCHEMA)
+    controller = build_controller_snapshot(
+        records=(
+            (
+                "unifi_firewall_zone",
+                _UUID,
+                {"_id": _UUID, "name": "iot", "network_ids": [], "default_zone": False},
+            ),
+        ),
+        covered_resource_types=("unifi_firewall_zone",),
+        name_hints={("unifi_firewall_zone", _UUID): "iot"},
+    )
+    projection = project_controller_snapshot(plan=plan, controller=controller, schema=schema)
+    normalized = normalize_reconcile_snapshot(
+        plan=plan, schema=schema, live=projection, module=module
+    )
+    snapshot = _capture_source_files(normalized, tmp_path)
+    reconcile_plan = build_reconcile_plan(snapshot)
+    preview = render_reconcile(snapshot=snapshot, plan=reconcile_plan)
+    return reconcile_plan, preview
+
+
+def _zone_state(values):
+    return {
+        "format_version": "1.0",
+        "values": {
+            "root_module": {
+                "resources": [
+                    {
+                        "address": "unifi_firewall_zone.iot",
+                        "mode": "managed",
+                        "type": "unifi_firewall_zone",
+                        "name": "iot",
+                        "values": values,
+                        "sensitive_values": {},
+                    }
+                ]
+            }
+        },
+    }
+
+
+def _assert_re_key_receipt(preview, addresses):
+    outcome = reconcile_outcome(preview)
+    raw = render_json(outcome)
+    assert decode_receipt(raw).outcome == outcome
+    items = json.loads(raw)["outcome"]["items"]
+    assert sorted(
+        (item["address"], item["severity"])
+        for item in items
+        if item["reason_code"] == "controller_id_changed"
+    ) == [(address, "blocking") for address in addresses]
+    assert "reconciliation_blocked" in {item["reason_code"] for item in items}
+    assert outcome.blocked is True
+
+
+def test_re_keyed_controller_object_blocks_instead_of_appending_a_duplicate(tmp_path):
+    managed = {"id": _OBJECT_ID, "name": "iot", "network_ids": ["6a9d37ad3346f05e9f31f325"]}
+    planned = {"name": "iot", "network_ids": ["6a9d37ad3346f05e9f31f325"]}
+    plan, preview = _reconcile_zone(
+        tmp_path,
+        {
+            "format_version": "1.2",
+            "errored": False,
+            "prior_state": _zone_state(managed),
+            "resource_changes": [_zone_change(["create"], None, planned)],
+            "resource_drift": [_zone_change(["delete"], managed, None)],
+        },
+    )
+
+    assert plan.blocked is True
+    assert plan.edits == ()
+    assert [(item.address.absolute, item.reason) for item in plan.decisions] == [
+        ("unifi_firewall_zone.iot", ReasonCode.CONTROLLER_ID_CHANGED),
+        ("unifi_firewall_zone.iot_2", ReasonCode.CONTROLLER_ID_CHANGED),
+    ]
+    assert preview.changed_paths == ()
+    _assert_re_key_receipt(preview, ["unifi_firewall_zone.iot", "unifi_firewall_zone.iot_2"])
+
+
+def test_provider_re_homed_id_blocks_capture_of_upgrade_damage(tmp_path):
+    managed = {"id": _OBJECT_ID, "name": "iot", "network_ids": ["6a9d37ad3346f05e9f31f325"]}
+    # Without the id change, reconcile would try to capture this rewritten
+    # reference as a UI edit.
+    refreshed = {
+        "id": _UUID,
+        "name": "iot",
+        "network_ids": ["f81d4fae-7dec-41d0-a765-00a0c91e6bf6"],
+    }
+    plan, preview = _reconcile_zone(
+        tmp_path,
+        {
+            "format_version": "1.2",
+            "errored": False,
+            "prior_state": _zone_state(managed),
+            "resource_changes": [
+                _zone_change(
+                    ["update"],
+                    refreshed,
+                    {**refreshed, "network_ids": ["6a9d37ad3346f05e9f31f325"]},
+                )
+            ],
+        },
+    )
+
+    assert plan.blocked is True
+    assert plan.edits == ()
+    assert [(item.address.absolute, item.reason) for item in plan.decisions] == [
+        ("unifi_firewall_zone.iot", ReasonCode.CONTROLLER_ID_CHANGED),
+    ]
+    assert preview.changed_paths == ()
+    _assert_re_key_receipt(preview, ["unifi_firewall_zone.iot"])
 
 
 def test_generation_snapshot_renders_secret_safe_module_and_commits_once(tmp_path):

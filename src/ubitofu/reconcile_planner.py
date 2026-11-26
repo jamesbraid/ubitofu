@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -22,6 +23,7 @@ from .reconcile_model import (
     Disposition,
     EditIntent,
     InvalidSnapshot,
+    OpenTofuAddress,
     ReasonCode,
     ReconcilePlan,
     ReconcileSnapshot,
@@ -35,17 +37,21 @@ from .reconcile_model import (
 )
 from .values import FrozenObject, FrozenValue
 
+_NaturalKey = tuple[FrozenValue, ...]
+
 
 def build_reconcile_plan(snapshot: ReconcileSnapshot) -> ReconcilePlan:
     """Classify every valid observation without performing I/O."""
     addresses = [item.address for item in snapshot.resources]
     if len(addresses) != len(set(addresses)):
         raise InvalidSnapshot("snapshot contains duplicate observations")
-    classified = tuple(
-        _decide(item)
+    managed = [
+        item
         for item in sorted(snapshot.resources, key=lambda item: item.address)
         if item.address.mode != "data"
-    )
+    ]
+    rekeyed = _controller_id_changes(managed)
+    classified = tuple(_decide(item, rekeyed.get(item.address)) for item in managed)
     decisions = tuple(
         _decision_for_module(decision, snapshot.module) for decision in classified
     )
@@ -135,11 +141,94 @@ def _reference_targets(reference: str, address: str) -> bool:
     return reference == address or reference.startswith((f"{address}.", f"{address}["))
 
 
-def _decide(observation: ResourceObservation) -> ResourceDecision:
+def _controller_id_changes(
+    observations: Iterable[ResourceObservation],
+) -> dict[OpenTofuAddress, ReasonCode]:
+    """Pair state addresses whose id vanished with unmanaged records of the same name.
+
+    UniFi Network 11 replaces some object ids with UUIDs. The provider then
+    loses the old id, so one real object looks like a controller deletion plus
+    an unrelated new resource. Appending the second and removing the first
+    would rewrite the module around a firmware artifact, so both sides block.
+    """
+    vanished: dict[str, list[ResourceObservation]] = {}
+    unmanaged: dict[str, list[ResourceObservation]] = {}
+    for item in observations:
+        if item.natural_key is None:
+            continue
+        if _vanished_from_controller(item):
+            vanished.setdefault(item.address.resource_type, []).append(item)
+        elif _unmanaged_on_controller(item):
+            unmanaged.setdefault(item.address.resource_type, []).append(item)
+    reasons: dict[OpenTofuAddress, ReasonCode] = {}
+    for resource_type in sorted(vanished.keys() & unmanaged.keys()):
+        by_key: dict[_NaturalKey, tuple[list[ResourceObservation], list[ResourceObservation]]] = {}
+        for side, items in enumerate((vanished[resource_type], unmanaged[resource_type])):
+            for item in items:
+                assert item.natural_key is not None
+                if not _complete_key(item.natural_key):
+                    # Without its key this side could be any record opposite.
+                    reasons[item.address] = ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS
+                    continue
+                by_key.setdefault(item.natural_key, ([], []))[side].append(item)
+        for gone, new in by_key.values():
+            if not gone or not new:
+                continue
+            reason = (
+                ReasonCode.CONTROLLER_ID_CHANGED
+                if len(gone) == len(new) == 1
+                else ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS
+            )
+            for item in (*gone, *new):
+                reasons[item.address] = reason
+    return reasons
+
+
+def _vanished_from_controller(observation: ResourceObservation) -> bool:
+    return (
+        observation.base is not None
+        and observation.desired is not None
+        and observation.live is None
+        and observation.change is not None
+        and observation.change.action is ActionVector.CREATE
+        and observation.fresh_present is False
+    )
+
+
+def _unmanaged_on_controller(observation: ResourceObservation) -> bool:
+    return (
+        observation.committed is None
+        and observation.base is None
+        and observation.desired is None
+        and observation.live is None
+        and observation.fresh_present is True
+        and observation.fresh is not None
+    )
+
+
+def _complete_key(key: _NaturalKey) -> bool:
+    return all(value is not None and value != "" for value in key)
+
+
+def _decide(
+    observation: ResourceObservation, rekeyed: ReasonCode | None = None
+) -> ResourceDecision:
     address = observation.address
     change = observation.change
     if change is not None and change.address != address:
         raise InvalidSnapshot("resource change address does not match observation")
+    # A re-key outranks every other reason: it explains the blockers its two
+    # halves would otherwise report, and neither half may be captured.
+    if rekeyed is not None:
+        return _decision(observation, Disposition.ATTENTION, rekeyed)
+    if (
+        observation.base_id is not None
+        and observation.live_id is not None
+        and observation.base_id != observation.live_id
+    ):
+        # The provider re-homed the address onto a new controller id. What the
+        # refresh read may be upgrade damage, not an operator edit.
+        return _decision(observation, Disposition.ATTENTION, ReasonCode.CONTROLLER_ID_CHANGED)
     if observation.blocking_reasons:
         reason = min(observation.blocking_reasons, key=lambda item: item.value)
         return _decision(observation, Disposition.ATTENTION, reason)

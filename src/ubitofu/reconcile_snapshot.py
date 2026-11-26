@@ -20,6 +20,7 @@ from .reconcile_model import (
     ControllerProjection,
     FileIdentity,
     LifecyclePolicy,
+    NaturalKeyPolicy,
     OpenTofuAddress,
     PlanDocument,
     ProviderSchema,
@@ -58,15 +59,18 @@ def normalize_reconcile_snapshot(
         base_value = base.get(address)
         live_value = plan_time_live.get(address)
         collection_identities: tuple[CollectionIdentityPolicy, ...]
+        natural_key_policy: NaturalKeyPolicy | None
         spec = None
         try:
             spec = spec_for_type(address.resource_type)
         except KeyError:
             lifecycle = LifecyclePolicy(False, "attention")
             collection_identities = ()
+            natural_key_policy = None
         else:
             lifecycle = spec.lifecycle
             collection_identities = spec.collection_identities
+            natural_key_policy = spec.natural_key
         projection = projected.get(address)
         secret_changes: tuple[SecretChangeFact, ...] = ()
         secret_paths: set[tuple[str | int, ...]] = set()
@@ -105,6 +109,15 @@ def normalize_reconcile_snapshot(
             )
             for path in sorted(secret_paths, key=repr)
         )
+        # Read before path selection: neither the computed `id` nor, for an
+        # address the controller no longer holds, anything else survives it.
+        natural_key = _natural_key(
+            natural_key_policy,
+            base_value if base_value is not None else fresh_value,
+            secret_paths,
+        )
+        base_id = _provider_id(base_value)
+        live_id = _provider_id(live_value)
         if projection is not None:
             selected_paths = projection.comparable_paths
             base_value = _select_paths(base_value, selected_paths)
@@ -143,6 +156,9 @@ def normalize_reconcile_snapshot(
                 ),
                 import_id=None if projection is None else projection.import_id,
                 secret_changes=secret_changes,
+                natural_key=natural_key,
+                base_id=base_id,
+                live_id=live_id,
             )
         )
     source_identities = tuple(
@@ -222,6 +238,27 @@ def _committed_resources(
         identity = _structural_identity(indexed.source_path, source)
         committed[address] = SourceResource(address, identity, b"", attributes)
     return committed
+
+
+def _natural_key(
+    policy: NaturalKeyPolicy | None,
+    value: FrozenObject | None,
+    secret_paths: set[tuple[str | int, ...]],
+) -> tuple[FrozenValue, ...] | None:
+    if policy is None:
+        return None
+    fields = {} if value is None else dict(value.items)
+    return tuple(
+        None if (attribute,) in secret_paths else fields.get(attribute)
+        for attribute in policy.attributes
+    )
+
+
+def _provider_id(value: FrozenObject | None) -> str | None:
+    if value is None:
+        return None
+    raw = dict(value.items).get("id")
+    return raw if isinstance(raw, str) and raw else None
 
 
 def _structural_identity(path: PurePosixPath, source: IndexedSource | None) -> FileIdentity:

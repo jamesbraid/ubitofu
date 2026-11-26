@@ -13,7 +13,7 @@ from typing import Literal, TypeAlias
 
 from .errors import UbitofuError
 from .module_index import ModuleIndex
-from .values import FrozenObject
+from .values import FrozenObject, FrozenValue
 
 
 class ActionVector(Enum):
@@ -164,6 +164,8 @@ class ReasonCode(Enum):
     SECRET_FRESHNESS_UNVERIFIED = "secret_freshness_unverified"
     LIVE_RESOURCE_NEW = "live_resource_new"
     CONTROLLER_RESOURCE_DELETED = "controller_resource_deleted"
+    CONTROLLER_ID_CHANGED = "controller_id_changed"
+    CONTROLLER_ID_CHANGE_AMBIGUOUS = "controller_id_change_ambiguous"
     PENDING_CREATE = "pending_create"
     PENDING_DELETE = "pending_delete"
     PENDING_FORGET = "pending_forget"
@@ -243,6 +245,13 @@ class ControllerFieldPolicy:
     coercion: Literal["identity", "bool", "int", "string", "set"]
 
 
+@dataclass(frozen=True)
+class NaturalKeyPolicy:
+    """Top-level provider attributes that name one object across a controller re-key."""
+
+    attributes: tuple[str, ...]
+
+
 class SecretChangeKind(Enum):
     UNCHANGED = "unchanged"
     CODE_ONLY = "code_only"
@@ -275,6 +284,11 @@ class ResourceObservation:
     fresh: FrozenObject | None = None
     import_id: str | None = None
     secret_changes: tuple[SecretChangeFact, ...] = ()
+    # None when the type declares no natural key; a None member is an
+    # attribute the observation does not carry.
+    natural_key: tuple[FrozenValue, ...] | None = None
+    base_id: str | None = None
+    live_id: str | None = None
 
 
 @dataclass(frozen=True)

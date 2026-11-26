@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 James Braid
 import json
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 import pytest
@@ -961,3 +962,480 @@ def test_nonliteral_missing_or_ambiguous_attribute_ownership_blocks(source_attri
     assert plan.edits == ()
     assert plan.decisions[0].disposition is Disposition.ATTENTION
     assert plan.decisions[0].reason is ReasonCode.SOURCE_OWNERSHIP_AMBIGUOUS
+
+
+_OBJECT_ID = "6a9d37ad3346f05e9f31f324"
+_UUID = "be351093-c3ce-4de3-a7f5-b03486a68206"
+_OTHER_UUID = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"
+
+
+def _vanished(
+    suffix,
+    key,
+    *,
+    resource_type="unifi_firewall_zone",
+    old_id=_OBJECT_ID,
+    lifecycle=None,
+):
+    """A state address whose controller id the controller no longer holds."""
+    observation = _observation(
+        base={"id": old_id, "name": suffix},
+        desired={"name": suffix},
+        live=None,
+        action=ActionVector.CREATE,
+        resource_type=resource_type,
+        suffix=suffix,
+        lifecycle=lifecycle,
+    )
+    return replace(observation, fresh_present=False, import_id=old_id, natural_key=key)
+
+
+def _unmanaged(suffix, key, *, resource_type="unifi_firewall_zone", new_id=_UUID):
+    """A controller record no plan address manages."""
+    return ResourceObservation(
+        parse_opentofu_address(f"{resource_type}.{suffix}"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        LifecyclePolicy(False, "attention"),
+        (),
+        fresh_present=True,
+        fresh=_object({"name": suffix}),
+        import_id=new_id,
+        natural_key=key,
+    )
+
+
+def _plan_all(*observations):
+    return build_reconcile_plan(
+        ReconcileSnapshot(observations, ModuleIndex((), (), (), (), ()), (), "digest")
+    )
+
+
+def _reasons(plan):
+    return {decision.address.absolute: decision.reason for decision in plan.decisions}
+
+
+_REKEY_REASONS = {ReasonCode.CONTROLLER_ID_CHANGED, ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS}
+
+
+@pytest.mark.parametrize("deletion_policy", ["attention", "capture", "forbid"])
+def test_unique_natural_key_match_blocks_both_halves_of_a_controller_re_key(
+    deletion_policy,
+):
+    plan = _plan_all(
+        _vanished("iot", ("iot",), lifecycle=LifecyclePolicy(False, deletion_policy)),
+        _unmanaged("iot_2", ("iot",)),
+    )
+
+    assert plan.blocked is True
+    assert plan.edits == ()
+    assert [
+        (item.address.absolute, item.disposition, item.reason, item.edits)
+        for item in plan.decisions
+    ] == [
+        ("unifi_firewall_zone.iot", Disposition.ATTENTION,
+         ReasonCode.CONTROLLER_ID_CHANGED, ()),
+        ("unifi_firewall_zone.iot_2", Disposition.ATTENTION,
+         ReasonCode.CONTROLLER_ID_CHANGED, ()),
+    ]
+
+
+def test_re_key_keeps_the_vanished_source_path_for_the_operator():
+    plan = _plan_all(_vanished("iot", ("iot",)), _unmanaged("iot_2", ("iot",)))
+
+    decisions = {item.address.name: item for item in plan.decisions}
+    assert decisions["iot"].source_path == PurePosixPath("main.tf")
+    assert decisions["iot_2"].source_path is None
+
+
+@pytest.mark.parametrize(
+    ("vanished_count", "unmanaged_count"),
+    [(2, 1), (1, 2), (2, 2)],
+)
+def test_non_unique_natural_key_match_blocks_every_candidate_as_ambiguous(
+    vanished_count, unmanaged_count
+):
+    vanished = [
+        _vanished(f"iot_old_{index}", ("iot",), old_id=f"{index:024x}")
+        for index in range(vanished_count)
+    ]
+    unmanaged = [
+        _unmanaged(f"iot_new_{index}", ("iot",), new_id=new_id)
+        for index, new_id in enumerate((_UUID, _OTHER_UUID)[:unmanaged_count])
+    ]
+
+    plan = _plan_all(*vanished, *unmanaged)
+
+    assert plan.blocked is True
+    assert plan.edits == ()
+    assert len(plan.decisions) == vanished_count + unmanaged_count
+    assert {item.disposition for item in plan.decisions} == {Disposition.ATTENTION}
+    assert set(_reasons(plan).values()) == {ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS}
+
+
+def test_ambiguity_on_one_name_does_not_spread_to_a_unique_match_on_another():
+    plan = _plan_all(
+        _vanished("iot", ("iot",)),
+        _vanished("iot_copy", ("iot",), old_id="7b8e48be4457f16f0a42f435"),
+        _unmanaged("iot_2", ("iot",)),
+        _vanished("guest", ("guest",), old_id="8c9f59cf5568a27a1b53a546"),
+        _unmanaged("guest_2", ("guest",), new_id=_OTHER_UUID),
+    )
+
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.guest": ReasonCode.CONTROLLER_ID_CHANGED,
+        "unifi_firewall_zone.guest_2": ReasonCode.CONTROLLER_ID_CHANGED,
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS,
+        "unifi_firewall_zone.iot_2": ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS,
+        "unifi_firewall_zone.iot_copy": ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS,
+    }
+
+
+def test_same_natural_key_in_different_resource_types_never_pairs():
+    plan = _plan_all(
+        _vanished("iot", ("iot",), resource_type="unifi_firewall_zone"),
+        _unmanaged("iot", ("iot",), resource_type="unifi_ap_group"),
+    )
+
+    assert _reasons(plan) == {
+        "unifi_ap_group.iot": ReasonCode.LIVE_RESOURCE_NEW,
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+    }
+
+
+def test_unrelated_deletion_and_new_resource_keep_their_edits():
+    plan = _plan_all(
+        _vanished("iot", ("iot",), lifecycle=LifecyclePolicy(False, "capture")),
+        _unmanaged("guest", ("guest",)),
+    )
+
+    assert plan.blocked is False
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.guest": ReasonCode.LIVE_RESOURCE_NEW,
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+    }
+    assert [type(edit) for edit in plan.edits] == [
+        AppendImport,
+        AppendResource,
+        DeleteResource,
+    ]
+
+
+def test_composite_natural_key_pairs_only_on_every_member():
+    record_type = "unifi_dns_record"
+    plan = _plan_all(
+        _vanished("nas", ("nas.example.internal", "A"), resource_type=record_type),
+        _unmanaged("nas_2", ("nas.example.internal", "AAAA"), resource_type=record_type),
+        _vanished(
+            "printer",
+            ("printer.example.internal", "A"),
+            resource_type=record_type,
+            old_id="9da06ad06679b38b2c64b657",
+        ),
+        _unmanaged(
+            "printer_2",
+            ("printer.example.internal", "A"),
+            resource_type=record_type,
+            new_id=_OTHER_UUID,
+        ),
+    )
+
+    assert _reasons(plan) == {
+        "unifi_dns_record.nas": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+        "unifi_dns_record.nas_2": ReasonCode.LIVE_RESOURCE_NEW,
+        "unifi_dns_record.printer": ReasonCode.CONTROLLER_ID_CHANGED,
+        "unifi_dns_record.printer_2": ReasonCode.CONTROLLER_ID_CHANGED,
+    }
+
+
+@pytest.mark.parametrize("missing", [None, ""], ids=["absent", "empty"])
+def test_unkeyed_vanished_resource_cannot_rule_out_a_re_key(missing):
+    plan = _plan_all(_vanished("iot", (missing,)), _unmanaged("iot_2", ("iot",)))
+
+    assert plan.blocked is True
+    assert plan.edits == ()
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS,
+        "unifi_firewall_zone.iot_2": ReasonCode.LIVE_RESOURCE_NEW,
+    }
+
+
+@pytest.mark.parametrize("missing", [None, ""], ids=["absent", "empty"])
+def test_unkeyed_unmanaged_record_cannot_rule_out_a_re_key(missing):
+    plan = _plan_all(
+        _vanished("iot", ("iot", "A")), _unmanaged("iot_2", ("iot", missing))
+    )
+
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+        "unifi_firewall_zone.iot_2": ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS,
+    }
+
+
+def test_unkeyed_resource_does_not_hide_a_later_unique_match():
+    plan = _plan_all(
+        _vanished("aaa", (None,), old_id="7b8e48be4457f16f0a42f435"),
+        _vanished("iot", ("iot",)),
+        _unmanaged("iot_2", ("iot",)),
+    )
+
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.aaa": ReasonCode.CONTROLLER_ID_CHANGE_AMBIGUOUS,
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_ID_CHANGED,
+        "unifi_firewall_zone.iot_2": ReasonCode.CONTROLLER_ID_CHANGED,
+    }
+
+
+def test_type_without_a_natural_key_does_not_hide_a_later_unique_match():
+    plan = _plan_all(
+        _vanished("laptop", None, resource_type="unifi_client"),
+        _vanished("iot", ("iot",)),
+        _unmanaged("iot_2", ("iot",)),
+    )
+
+    assert _reasons(plan) == {
+        "unifi_client.laptop": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_ID_CHANGED,
+        "unifi_firewall_zone.iot_2": ReasonCode.CONTROLLER_ID_CHANGED,
+    }
+
+
+def test_unkeyed_resource_without_an_opposite_half_keeps_its_reason():
+    plan = _plan_all(
+        _vanished("iot", (None,)),
+        _unmanaged("guest", (None,), resource_type="unifi_ap_group"),
+    )
+
+    assert _reasons(plan) == {
+        "unifi_ap_group.guest": ReasonCode.LIVE_RESOURCE_NEW,
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+    }
+
+
+@pytest.mark.parametrize(
+    ("vanished_key", "unmanaged_key"),
+    [(None, None), (("iot",), None), (None, ("iot",))],
+)
+def test_half_without_a_declared_natural_key_never_pairs(vanished_key, unmanaged_key):
+    plan = _plan_all(
+        _vanished("iot", vanished_key, resource_type="unifi_client"),
+        _unmanaged("iot_2", unmanaged_key, resource_type="unifi_client"),
+    )
+
+    assert _reasons(plan) == {
+        "unifi_client.iot": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+        "unifi_client.iot_2": ReasonCode.LIVE_RESOURCE_NEW,
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"fresh_present": None},
+        {"fresh_present": True},
+        {"live": _object({"name": "iot"})},
+        {"base": None},
+    ],
+    ids=["unprojected", "still-on-controller", "provider-still-reads-it", "pending-create"],
+)
+def test_only_an_address_the_controller_dropped_can_be_the_vanished_half(change):
+    plan = _plan_all(
+        replace(_vanished("iot", ("iot",)), **change), _unmanaged("iot_2", ("iot",))
+    )
+
+    reasons = _reasons(plan)
+    assert reasons["unifi_firewall_zone.iot_2"] is ReasonCode.LIVE_RESOURCE_NEW
+    assert reasons["unifi_firewall_zone.iot"] not in _REKEY_REASONS
+
+
+def test_a_planned_destroy_is_not_the_vanished_half():
+    vanished = _vanished("iot", ("iot",))
+    assert vanished.change is not None
+    destroy = replace(
+        vanished,
+        committed=None,
+        desired=None,
+        live=vanished.base,
+        change=replace(vanished.change, action=ActionVector.DELETE),
+    )
+
+    plan = _plan_all(destroy, _unmanaged("iot_2", ("iot",)))
+
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.iot": ReasonCode.PENDING_DELETE,
+        "unifi_firewall_zone.iot_2": ReasonCode.LIVE_RESOURCE_NEW,
+    }
+
+
+def test_a_change_other_than_create_is_not_the_vanished_half():
+    vanished = _vanished("iot", ("iot",))
+    assert vanished.change is not None
+    updated = replace(
+        vanished,
+        live=vanished.base,
+        change=replace(vanished.change, action=ActionVector.UPDATE),
+    )
+
+    plan = _plan_all(updated, _unmanaged("iot_2", ("iot",)))
+
+    reasons = _reasons(plan)
+    assert reasons["unifi_firewall_zone.iot_2"] is ReasonCode.LIVE_RESOURCE_NEW
+    assert reasons["unifi_firewall_zone.iot"] not in _REKEY_REASONS
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"committed": _source(parse_opentofu_address("unifi_firewall_zone.iot_2"), {})},
+        {
+            "desired": _object({"id": _UUID, "name": "iot"}),
+            "live": _object({"id": _UUID, "name": "iot"}),
+            "change": ResourceChange(
+                parse_opentofu_address("unifi_firewall_zone.iot_2"),
+                ActionVector.NOOP,
+                _object({"id": _UUID, "name": "iot"}),
+                _object({"id": _UUID, "name": "iot"}),
+                _object({}),
+            ),
+        },
+    ],
+    ids=["declared-in-source", "planned-import"],
+)
+def test_only_an_unmanaged_controller_record_can_be_the_new_half(change):
+    unmanaged = replace(_unmanaged("iot_2", ("iot",)), **change)
+
+    plan = _plan_all(_vanished("iot", ("iot",)), unmanaged)
+
+    reasons = _reasons(plan)
+    assert reasons["unifi_firewall_zone.iot"] is ReasonCode.CONTROLLER_RESOURCE_DELETED
+    assert reasons["unifi_firewall_zone.iot_2"] not in _REKEY_REASONS
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"fresh_present": False},
+        {"desired": _object({"name": "iot"})},
+        {"live": _object({"name": "iot"})},
+    ],
+    ids=["absent-from-controller", "desired-only", "live-only"],
+)
+def test_contradictory_new_half_stays_an_invalid_snapshot_not_a_re_key(change):
+    unmanaged = replace(_unmanaged("iot_2", ("iot",)), **change)
+
+    with pytest.raises(InvalidSnapshot):
+        _plan_all(_vanished("iot", ("iot",)), unmanaged)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"desired": None}, {"change": None}],
+    ids=["no-desired-value", "no-planned-change"],
+)
+def test_contradictory_vanished_half_stays_an_invalid_snapshot_not_a_re_key(change):
+    vanished = replace(_vanished("iot", ("iot",)), **change)
+
+    with pytest.raises(InvalidSnapshot):
+        _plan_all(vanished, _unmanaged("iot_2", ("iot",)))
+
+
+def test_state_orphan_is_not_the_new_half():
+    orphan = replace(_unmanaged("iot_2", ("iot",)), base=_object({"name": "iot"}))
+
+    plan = _plan_all(_vanished("iot", ("iot",)), orphan)
+
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+        "unifi_firewall_zone.iot_2": ReasonCode.STATE_ORPHANED,
+    }
+
+
+def test_unmanaged_record_without_projected_values_is_not_the_new_half():
+    unmanaged = replace(
+        _unmanaged("iot_2", ("iot",)),
+        fresh=None,
+        blocking_reasons=(ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,),
+    )
+
+    plan = _plan_all(_vanished("iot", ("iot",)), unmanaged)
+
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_RESOURCE_DELETED,
+        "unifi_firewall_zone.iot_2": ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,
+    }
+
+
+def test_re_key_outranks_the_local_blockers_of_either_half():
+    vanished = replace(
+        _vanished("iot", ("iot",)),
+        blocking_reasons=(ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,),
+    )
+    unmanaged = replace(
+        _unmanaged("iot_2", ("iot",)),
+        blocking_reasons=(ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,),
+    )
+
+    plan = _plan_all(vanished, unmanaged)
+
+    assert set(_reasons(plan).values()) == {ReasonCode.CONTROLLER_ID_CHANGED}
+
+
+def test_data_sources_never_take_part_in_re_key_pairing():
+    data = replace(
+        _unmanaged("iot_2", ("iot",)),
+        address=parse_opentofu_address("data.unifi_firewall_zone.iot_2"),
+    )
+
+    plan = _plan_all(_vanished("iot", ("iot",)), data)
+
+    assert _reasons(plan) == {
+        "unifi_firewall_zone.iot": ReasonCode.CONTROLLER_RESOURCE_DELETED
+    }
+
+
+def _upgrade_damaged_policy(*, base_id, live_id):
+    # The upgrade cleared network_ids and disabled the policy; as a value
+    # diff alone this is a capturable live-only change.
+    observation = _observation(
+        base={"enabled": True, "network_ids": ["6a9d37ad3346f05e9f31f325"]},
+        desired={"enabled": True, "network_ids": ["6a9d37ad3346f05e9f31f325"]},
+        live={"enabled": False, "network_ids": []},
+        resource_type="unifi_firewall_policy",
+        suffix="allow_iot_dns",
+    )
+    return replace(observation, base_id=base_id, live_id=live_id)
+
+
+def test_refreshed_id_change_blocks_value_capture_for_the_same_address():
+    plan = _plan(_upgrade_damaged_policy(base_id=_OBJECT_ID, live_id=_UUID))
+
+    decision = plan.decisions[0]
+    assert plan.blocked is True
+    assert plan.edits == ()
+    assert decision.disposition is Disposition.ATTENTION
+    assert decision.reason is ReasonCode.CONTROLLER_ID_CHANGED
+    assert decision.edits == ()
+    assert decision.source_path == PurePosixPath("main.tf")
+
+
+def test_refreshed_id_change_outranks_local_blockers():
+    observation = replace(
+        _upgrade_damaged_policy(base_id=_OBJECT_ID, live_id=_UUID),
+        blocking_reasons=(ReasonCode.STALE_CONTROLLER_OBSERVATION,),
+    )
+
+    assert _plan(observation).decisions[0].reason is ReasonCode.CONTROLLER_ID_CHANGED
+
+
+@pytest.mark.parametrize(
+    ("base_id", "live_id"),
+    [(_OBJECT_ID, _OBJECT_ID), (_UUID, _UUID), (None, _UUID), (_OBJECT_ID, None), (None, None)],
+)
+def test_stable_or_unobserved_id_leaves_value_capture_alone(base_id, live_id):
+    decision = _plan(_upgrade_damaged_policy(base_id=base_id, live_id=live_id)).decisions[0]
+
+    assert decision.disposition is Disposition.CAPTURE_LIVE
+    assert decision.reason is ReasonCode.LIVE_ONLY_CHANGE

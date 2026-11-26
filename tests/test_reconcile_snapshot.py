@@ -1089,6 +1089,164 @@ def test_normalization_retains_fresh_presence_values_and_import_identity_separat
     assert fresh.import_id == "new-id"
 
 
+_OBJECT_ID = "6a9d37ad3346f05e9f31f324"
+_UUID = "be351093-c3ce-4de3-a7f5-b03486a68206"
+
+
+def _identity_snapshot(*, base, after, before, action, projection, schema=None):
+    address = projection.address
+    change = ResourceChange(address, action, before, after, _object({}))
+    state = () if base is None else ((address, base),)
+    plan = PlanDocument((1, 0), StateDocument(state), (change,), ((address, before),))
+    return normalize_reconcile_snapshot(
+        plan=plan,
+        schema=ProviderSchema(() if schema is None else ((address.resource_type, schema),)),
+        live=ControllerProjection((projection,), (), "digest"),
+        module=ModuleIndex((), (), (), (), ()),
+    ).resources[0]
+
+
+def test_normalization_reads_natural_key_and_id_from_state_the_controller_dropped():
+    address = parse_opentofu_address("unifi_firewall_zone.iot")
+    observation = _identity_snapshot(
+        base=_object({"id": _OBJECT_ID, "name": "iot", "network_ids": []}),
+        after=_object({"name": "iot", "network_ids": []}),
+        before=None,
+        action=ActionVector.CREATE,
+        projection=ProjectedControllerResource(address, None, (), False, _OBJECT_ID),
+    )
+
+    # Path selection keeps nothing for an absent record, so these facts
+    # exist only because they are read first.
+    assert observation.base == _object({})
+    assert observation.natural_key == ("iot",)
+    assert observation.base_id == _OBJECT_ID
+    assert observation.live_id is None
+
+
+def test_normalization_reads_natural_key_from_an_unmanaged_controller_record():
+    address = parse_opentofu_address("unifi_firewall_zone.iot_2")
+    projection = ProjectedControllerResource(
+        address, _object({"name": "iot"}), (("name",),), True, _UUID
+    )
+    plan = PlanDocument((1, 0), StateDocument(()), (), ())
+
+    observation = normalize_reconcile_snapshot(
+        plan=plan,
+        schema=ProviderSchema(()),
+        live=ControllerProjection((projection,), (), "digest"),
+        module=ModuleIndex((), (), (), (), ()),
+    ).resources[0]
+
+    assert observation.natural_key == ("iot",)
+    assert observation.base_id is None
+    assert observation.live_id is None
+
+
+def test_normalization_reads_state_and_plan_time_ids_before_path_selection():
+    address = parse_opentofu_address("unifi_firewall_policy.allow_dns")
+    observation = _identity_snapshot(
+        base=_object({"id": _OBJECT_ID, "name": "allow dns", "enabled": True}),
+        after=_object({"id": _UUID, "name": "allow dns", "enabled": True}),
+        before=_object({"id": _UUID, "name": "allow dns", "enabled": False}),
+        action=ActionVector.UPDATE,
+        projection=ProjectedControllerResource(
+            address,
+            _object({"name": "allow dns", "enabled": False}),
+            (("enabled",), ("name",)),
+            True,
+            _UUID,
+        ),
+    )
+
+    assert observation.base == _object({"name": "allow dns", "enabled": True})
+    assert observation.live == _object({"name": "allow dns", "enabled": False})
+    assert (observation.base_id, observation.live_id) == (_OBJECT_ID, _UUID)
+    assert observation.natural_key == ("allow dns",)
+
+
+@pytest.mark.parametrize("raw_id", [7, "", None], ids=["number", "empty", "null"])
+def test_normalization_ignores_an_id_that_is_not_a_controller_identifier(raw_id):
+    address = parse_opentofu_address("unifi_firewall_zone.iot")
+    values = _object({"id": raw_id, "name": "iot"})
+    observation = _identity_snapshot(
+        base=values,
+        after=values,
+        before=values,
+        action=ActionVector.NOOP,
+        projection=ProjectedControllerResource(address, values, (("name",),), True, "x"),
+    )
+
+    assert (observation.base_id, observation.live_id) == (None, None)
+
+
+def test_normalization_keeps_a_missing_composite_member_as_none():
+    address = parse_opentofu_address("unifi_dns_record.nas")
+    values = _object({"id": _OBJECT_ID, "name": "nas.example.internal"})
+    observation = _identity_snapshot(
+        base=values,
+        after=values,
+        before=values,
+        action=ActionVector.NOOP,
+        projection=ProjectedControllerResource(
+            address, values, (("name",),), True, _OBJECT_ID
+        ),
+    )
+
+    assert observation.natural_key == ("nas.example.internal", None)
+
+
+@pytest.mark.parametrize(
+    "absolute",
+    ["unifi_client.laptop", "unifi_setting.setting", "unifi_unmapped.thing"],
+)
+def test_normalization_has_no_natural_key_where_none_is_declared(absolute):
+    address = parse_opentofu_address(absolute)
+    values = _object({"id": _OBJECT_ID, "name": "laptop", "mac": "02:00:00:00:00:01"})
+    observation = _identity_snapshot(
+        base=values,
+        after=values,
+        before=values,
+        action=ActionVector.NOOP,
+        projection=ProjectedControllerResource(address, values, (("name",),), True, "x"),
+    )
+
+    assert observation.natural_key is None
+
+
+def test_normalization_never_reads_a_sensitive_natural_key_member():
+    address = parse_opentofu_address("unifi_dns_record.nas")
+    values = _object(
+        {"id": _OBJECT_ID, "name": "nas.example.internal", "record_type": "A"}
+    )
+    schema = _object(
+        {
+            "block": {
+                "attributes": {
+                    "name": {"type": "string", "optional": True},
+                    "record_type": {
+                        "type": "string",
+                        "optional": True,
+                        "sensitive": True,
+                    },
+                }
+            }
+        }
+    )
+    observation = _identity_snapshot(
+        base=values,
+        after=values,
+        before=values,
+        action=ActionVector.NOOP,
+        projection=ProjectedControllerResource(
+            address, values, (("name",),), True, _OBJECT_ID
+        ),
+        schema=schema,
+    )
+
+    assert observation.natural_key == ("nas.example.internal", None)
+
+
 def test_normalization_marks_json_owned_source_as_committed_but_read_only():
     plan, schema, live = _inputs()
 

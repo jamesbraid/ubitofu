@@ -16,6 +16,7 @@ from ubitofu.reconcile_model import (
     ControllerFieldPolicy,
     GenerationNormalizationPolicy,
     LifecyclePolicy,
+    NaturalKeyPolicy,
 )
 from ubitofu.values import FrozenObject
 
@@ -251,3 +252,55 @@ def test_resource_spec_rejects_malformed_policy_entries_before_use():
             "_id",
             generation_normalization=GenerationNormalizationPolicy("invalid"),  # type: ignore[arg-type]
         )
+
+
+def test_object_id_resources_default_their_natural_key_to_name():
+    assert ResourceSpec("unifi_one", "rest/one", "_id").natural_key == NaturalKeyPolicy(
+        ("name",)
+    )
+    declared = {spec.resource_type: spec.natural_key for spec in MANIFEST}
+    assert declared["unifi_firewall_zone"] == NaturalKeyPolicy(("name",))
+    assert declared["unifi_firewall_policy"] == NaturalKeyPolicy(("name",))
+    assert declared["unifi_ap_group"] == NaturalKeyPolicy(("name",))
+    assert declared["unifi_wireguard_peer"] == NaturalKeyPolicy(("name",))
+
+
+def test_unnamed_resources_declare_the_attribute_that_names_them():
+    declared = {spec.resource_type: spec.natural_key for spec in MANIFEST}
+    assert declared["unifi_dns_record"] == NaturalKeyPolicy(("name", "record_type"))
+    assert declared["unifi_traffic_route"] == NaturalKeyPolicy(("description",))
+    assert declared["unifi_power_supervisor"] == NaturalKeyPolicy(("device_mac",))
+    assert declared["unifi_dynamic_dns"] == NaturalKeyPolicy(("host_name",))
+
+
+def test_mac_and_site_keyed_resources_declare_no_natural_key():
+    # Their import identity is not a controller object id, so a same-named
+    # deletion and creation is a real replacement, never a re-key.
+    for spec in MANIFEST:
+        if spec.id_rule in {"mac", "mac_or_id", "site"}:
+            assert spec.natural_key is None, spec.resource_type
+        else:
+            assert spec.natural_key is not None, spec.resource_type
+
+
+@pytest.mark.parametrize(
+    "natural_key",
+    [
+        NaturalKeyPolicy(()),
+        NaturalKeyPolicy(("",)),
+        NaturalKeyPolicy(("name", "name")),
+        NaturalKeyPolicy((1,)),  # type: ignore[arg-type]
+        ("name",),
+    ],
+)
+def test_resource_spec_rejects_malformed_natural_key(natural_key):
+    with pytest.raises(ValueError, match="^manifest natural key policy is invalid$"):
+        ResourceSpec("unifi_bad", "rest/bad", "_id", natural_key=natural_key)
+
+
+def test_resource_spec_accepts_composite_or_absent_natural_key():
+    composite = NaturalKeyPolicy(("name", "record_type"))
+    assert ResourceSpec(
+        "unifi_ok", "rest/ok", "_id", natural_key=composite
+    ).natural_key == composite
+    assert ResourceSpec("unifi_ok", "rest/ok", "_id", natural_key=None).natural_key is None
