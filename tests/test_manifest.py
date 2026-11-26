@@ -311,5 +311,5 @@ def test_network_zone_membership_is_owned_by_the_zone():
 
 @pytest.mark.parametrize("backlinks", [("",), ("zone_id", "zone_id")])
 def test_resource_spec_rejects_malformed_reference_backlinks(backlinks):
-    with pytest.raises(ValueError, match="reference backlink"):
+    with pytest.raises(ValueError, match="^manifest reference backlink policy is invalid$"):
         ResourceSpec("unifi_bad", "rest/bad", "_id", reference_backlinks=backlinks)
