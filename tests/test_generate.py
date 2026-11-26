@@ -300,6 +300,11 @@ def test_collect_generate_snapshot_binds_enumerated_imports_to_exact_plan(
         def collection(self, endpoint: str) -> list[dict[str, object]]:
             if endpoint == "v2/api/site/{site}/bgp/config":
                 return [{"_id": "bgp-id", "as_number": 64512}]
+            if endpoint == "v2/api/site/{site}/firewall/zone":
+                # Built in, so never imported, but still a reference target.
+                return [
+                    {"_id": "a10000000000000000000002", "name": "Internal", "default_zone": True}
+                ]
             return []
 
         def collection_observation(self, endpoint: str) -> CollectionObservation:
@@ -393,6 +398,9 @@ def test_collect_generate_snapshot_binds_enumerated_imports_to_exact_plan(
     assert snapshot.coverage_report == CoverageReport()
     assert snapshot.coverage == ()
     assert not tuple(tmp_path.rglob("generated_stub.tf"))
+    assert [(item.endpoint, item.object_id, item.name) for item in snapshot.objects] == [
+        ("v2/api/site/{site}/firewall/zone", "a10000000000000000000002", "Internal")
+    ]
 
 
 def test_collect_rejects_successful_plan_without_private_generated_output(

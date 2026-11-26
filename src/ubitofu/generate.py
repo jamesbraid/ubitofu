@@ -384,11 +384,18 @@ def _reference_generated(
     generated_path: PurePosixPath,
 ) -> tuple[OutcomeItem, ...]:
     """Replace literal ids in *desired* with references and report what stays literal."""
+    # pragma: no mutate start — equivalent: the ".md" filter; reindex_module
+    # already skips every path that is not .tf, .tofu or their .json forms
     module = reindex_module(
         snapshot.module,
         tuple(sorted((path, item) for path, item in desired.items() if path.suffix != ".md")),
     )
+    # pragma: no mutate end
     import_ids = {item.address: item.import_id for item in snapshot.imports}
+    # pragma: no mutate start — equivalent: any string default that is not an
+    # object id leaves managed_object returning None. The block also hides a
+    # None default, which is not equivalent (it crashes on a composite id rule);
+    # test_resource_without_an_import_is_never_a_reference_target covers it
     managed = [
         found
         for resource in snapshot.resources
@@ -402,6 +409,7 @@ def _reference_generated(
         )
         is not None
     ]
+    # pragma: no mutate end
     plan = plan_references(
         module=module,
         targets=reference_targets(

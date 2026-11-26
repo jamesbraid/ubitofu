@@ -20,6 +20,7 @@ from ubitofu.id_migration import ReferenceReplacement
 from ubitofu.import_emitter import assign_slugs
 from ubitofu.manifest import MANIFEST
 from ubitofu.module_index import IndexedImport, ModuleIndex, index_effective_module
+from ubitofu.outcomes import opaque_reference
 from ubitofu.reconcile_model import ControllerSnapshot, ProviderSchema
 from ubitofu.references import (
     ManagedObject,
@@ -320,6 +321,10 @@ def test_operator_sources_are_neither_rewritten_nor_reported(tmp_path: Path) -> 
     source = (
         'resource "terraform_data" "note" {\n'
         f'  input = "{_HEX["zone_iot"]}"\n'
+        "}\n\n"
+        # A schema attribute that could hold a reference, were it generation's.
+        'resource "unifi_wlan" "operator" {\n'
+        f'  network_id = "{_HEX["net_iot"]}"\n'
         "}\n"
     ).encode()
     (tmp_path / "main.tf").write_bytes(source)
@@ -329,7 +334,9 @@ def test_operator_sources_are_neither_rewritten_nor_reported(tmp_path: Path) -> 
 
     assert preview.blocked is False
     assert PurePosixPath("main.tf") not in preview.changed_paths
-    assert "terraform_data.note" not in {item.address for item in preview.findings}
+    assert {"terraform_data.note", "unifi_wlan.operator"}.isdisjoint(
+        item.address for item in preview.findings
+    )
 
 
 def test_reference_failures_block_generation(tmp_path: Path) -> None:
@@ -356,6 +363,32 @@ def test_reference_failures_block_generation(tmp_path: Path) -> None:
 
     assert preview.blocked is True
     assert preview.candidates == ()
+    assert [(item.reason_code, item.address) for item in preview.findings] == [
+        ("generation_blocked", opaque_reference("generate-blocker:references"))
+    ]
+
+
+def test_resource_without_an_import_is_never_a_reference_target() -> None:
+    """Catches crashing on, or pointing references at, a resource nothing imports."""
+    snapshot = _snapshot(_HEX)
+    unimported = GenerateSnapshot(
+        **{
+            **snapshot.__dict__,
+            "imports": tuple(
+                item for item in snapshot.imports if item.address != "unifi_wireguard_peer.laptop"
+            ),
+        }
+    )
+
+    preview = render_generate(unimported)
+
+    assert preview.blocked is False
+    generated = next(
+        item.candidate or b""
+        for item in preview.candidates
+        if item.relative_path == PurePosixPath("generated.tf")
+    )
+    assert b"unifi_wireguard_peer.laptop.id" not in generated
 
 
 def test_managed_identity_follows_the_id_rule_and_the_provider_id() -> None:
