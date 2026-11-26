@@ -1607,3 +1607,77 @@ def test_appended_references_resolve_without_cycles_in_tofu_validate(
         ["tofu", "validate", "-no-color"], cwd=tmp_path, capture_output=True, text=True
     )
     assert validated.returncode == 0, validated.stdout + validated.stderr
+def test_without_owners_every_block_is_rewritten(tmp_path: Path) -> None:
+    """Catches the id migration, which owns the whole module, skipping operator blocks."""
+    zone = _HEX["zone_internal"]
+    (tmp_path / "main.tf").write_bytes(
+        f'resource "unifi_network" "operator" {{\n  firewall_zone_id = "{zone}"\n}}\n\n'
+        'resource "unifi_firewall_zone" "internal" {\n  name = "Internal"\n}\n'.encode()
+    )
+
+    plan = plan_references(
+        module=index_effective_module(workdir=tmp_path),
+        targets=reference_targets(
+            managed=[
+                ManagedObject("unifi_firewall_zone.internal", "unifi_firewall_zone", zone, zone)
+            ],
+            objects=[],
+            schema=_SCHEMA,
+        ),
+        schema=_SCHEMA,
+        owners=None,
+        data_path=None,
+    )
+
+    assert plan.candidates == (
+        (
+            PurePosixPath("main.tf"),
+            b'resource "unifi_network" "operator" {\n'
+            b"  firewall_zone_id = unifi_firewall_zone.internal.id\n}\n\n"
+            b'resource "unifi_firewall_zone" "internal" {\n  name = "Internal"\n}\n',
+        ),
+    )
+
+
+def test_a_lookup_without_a_data_destination_is_rejected(tmp_path: Path) -> None:
+    """Catches a data block being needed when the caller said there is nowhere to put it."""
+    zone = _HEX["zone_internal"]
+    (tmp_path / "main.tf").write_bytes(
+        f'resource "unifi_network" "operator" {{\n  firewall_zone_id = "{zone}"\n}}\n'.encode()
+    )
+    targets = reference_targets(
+        managed=[],
+        objects=_objects((_ZONES, ("unifi_firewall_zone",), zone, "Internal")),
+        schema=_SCHEMA,
+    )
+
+    with pytest.raises(ValueError, match="^data block destination is not part of the module$"):
+        plan_references(
+            module=index_effective_module(workdir=tmp_path),
+            targets=targets,
+            schema=_SCHEMA,
+            owners=None,
+            data_path=None,
+        )
+
+
+def test_a_lookup_whose_data_destination_is_missing_is_rejected(tmp_path: Path) -> None:
+    """Catches appending data blocks to a file the module does not have."""
+    zone = _HEX["zone_internal"]
+    (tmp_path / "main.tf").write_bytes(
+        f'resource "unifi_network" "operator" {{\n  firewall_zone_id = "{zone}"\n}}\n'.encode()
+    )
+    targets = reference_targets(
+        managed=[],
+        objects=_objects((_ZONES, ("unifi_firewall_zone",), zone, "Internal")),
+        schema=_SCHEMA,
+    )
+
+    with pytest.raises(ValueError, match="^data block destination is not part of the module$"):
+        plan_references(
+            module=index_effective_module(workdir=tmp_path),
+            targets=targets,
+            schema=_SCHEMA,
+            owners=None,
+            data_path=PurePosixPath("generated.tf"),
+        )

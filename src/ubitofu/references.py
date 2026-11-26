@@ -271,13 +271,15 @@ def plan_references(
     module: ModuleIndex,
     targets: ReferenceTargets,
     schema: ProviderSchema,
-    owners: frozenset[str],
-    data_path: PurePosixPath,
+    owners: frozenset[str] | None,
+    data_path: PurePosixPath | None,
 ) -> ReferencePlan:
     """Rewrite literal ids inside *owners* and add the data blocks they need.
 
     *module* must already contain the rendered owners; *data_path* is the
-    owned source the data blocks are appended to.
+    owned source the data blocks are appended to. Without *owners* every
+    block in the module is rewritten, and targets with lookups need a
+    *data_path*.
     """
     mapping = dict(targets.mapping)
     lookups = dict(targets.lookups)
@@ -337,8 +339,8 @@ def plan_references(
     selected = tuple(sorted(used_lookups.values(), key=lambda item: item.address))
     if selected:
         sources = {source.relative_path: source.source for source in module.sources}
-        existing = sources.get(data_path)
-        if existing is None:
+        existing = None if data_path is None else sources.get(data_path)
+        if data_path is None or existing is None:
             raise ValueError("data block destination is not part of the module")
         rendered = "\n".join(
             render_data(item.data_type, item.label, dict(item.arguments)) for item in selected
