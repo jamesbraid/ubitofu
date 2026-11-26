@@ -752,6 +752,37 @@ def test_projection_applies_manifest_owned_controller_field_coercion():
     assert projection.resources[0].values == _object({"enabled": True, "name": "synthetic"})
 
 
+def test_unmanaged_site_projects_its_controller_desc_as_the_required_description():
+    # Without the mapping every unmanaged site lacked the provider's required
+    # description and blocked the whole reconcile as incomparable.
+    schema = ProviderSchema((("unifi_site", _object({"block": {"attributes": {
+        "id": {"type": "string", "computed": True},
+        "name": {"type": "string", "computed": True},
+        "description": {"type": "string", "required": True},
+    }}})),))
+    controller = ControllerSnapshot(
+        (ControllerRecord(
+            "unifi_site",
+            "site-id",
+            _object({"_id": "site-id", "name": "k3x9q2", "desc": "Lab"}),
+            "Lab",
+        ),),
+        ("unifi_site",),
+        "controller",
+    )
+
+    projection = project_controller_snapshot(
+        plan=PlanDocument((1, 0), StateDocument(()), StateDocument(()), (), ()),
+        controller=controller,
+        schema=schema,
+    )
+
+    assert projection.blocking_reasons == ()
+    [resource] = projection.resources
+    assert resource.blocking_reasons == ()
+    assert resource.values == _object({"description": "Lab"})
+
+
 def test_projection_blocks_unavailable_resource_type():
     spec = MANIFEST[0]
     plan, controller, schema = _fixture(spec)

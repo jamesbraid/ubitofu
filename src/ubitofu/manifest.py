@@ -173,7 +173,12 @@ MANIFEST: tuple[ResourceSpec, ...] = (
     ResourceSpec("unifi_bgp", "v2/api/site/{site}/bgp/config", "site",
                  skip_if_empty=True, natural_key=None),
     # global / special
-    ResourceSpec("unifi_site", "api/self/sites", "_id", site_scoped=False),
+    # The controller calls the site's display name `desc`; the provider's
+    # required attribute is `description`.
+    ResourceSpec("unifi_site", "api/self/sites", "_id", site_scoped=False,
+                 controller_fields=(
+                     ControllerFieldPolicy(("desc",), ("description",), "string"),
+                 )),
     ResourceSpec("unifi_radius_user", "rest/account", "_id"),
     # v2 with filters
     ResourceSpec("unifi_firewall_policy",
