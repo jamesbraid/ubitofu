@@ -15,7 +15,8 @@ documented UOS_RUN_KWARGS contract translated to `docker run` flags
       --cap-add DAC_READ_SEARCH --cap-add FOWNER --cap-add CHOWN \\
       --cap-add SETUID --cap-add SETGID --cap-add KILL \\
       --cap-add SYS_CHROOT --cap-add SYS_PTRACE --cap-add SYS_RESOURCE \\
-      --cap-add AUDIT_WRITE --cap-add MKNOD \\
+      --cap-add AUDIT_WRITE --cap-add MKNOD --cap-add SETPCAP \\
+      --security-opt apparmor=unconfined \\
       --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec \\
       --tmpfs /var/lib/journal --tmpfs /var/opt/unifi/tmp:size=64m \\
       -p 127.0.0.1:11443:443 -p 127.0.0.1:17443:7443 \\

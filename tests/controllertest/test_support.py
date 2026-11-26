@@ -175,6 +175,13 @@ def test_splitting_tmpfs_leaves_every_other_run_kwarg_alone():
     assert "SYS_ADMIN" in kwargs["cap_add"]
 
 
+def test_the_uos_contract_carries_the_uos6_systemd_needs():
+    # UOS 6's systemd dies at boot without both; see UOS_RUN_KWARGS.
+    kwargs, _ = _split_tmpfs(dict(UOS_RUN_KWARGS))
+    assert "SETPCAP" in kwargs["cap_add"]
+    assert kwargs["security_opt"] == ["apparmor=unconfined"]
+
+
 def test_the_uos_contract_mounts_survive_the_split():
     # The documented UOS runtime contract: systemd as PID 1 needs these, and
     # their option strings are not sizes — they must arrive verbatim.

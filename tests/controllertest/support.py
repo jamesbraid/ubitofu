@@ -203,8 +203,13 @@ UOS_RUN_KWARGS: dict = {
         "SYS_ADMIN", "NET_ADMIN", "NET_RAW", "NET_BIND_SERVICE",
         "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "CHOWN",
         "SETUID", "SETGID", "KILL", "SYS_CHROOT", "SYS_PTRACE",
-        "SYS_RESOURCE", "AUDIT_WRITE", "MKNOD",
+        "SYS_RESOURCE", "AUDIT_WRITE", "MKNOD", "SETPCAP",
     ],
+    # systemd 257 (UOS 6) sandboxes its generators by remounting / as a
+    # slave mount, which Docker's default AppArmor profile denies; PID 1 then
+    # exits 255 before logging anything. SETPCAP lets its executor drop to
+    # service users. Both are no-ops on UOS 5 and on hosts without AppArmor.
+    "security_opt": ["apparmor=unconfined"],
     "tmpfs": {
         "/run": "exec", "/run/lock": "", "/tmp": "exec",
         "/var/lib/journal": "", "/var/opt/unifi/tmp": "size=64m",
