@@ -76,11 +76,11 @@ def test_herded_devices_reach_the_fail_closed_generation_snapshot(
         if resource.resource_type == "unifi_device"
     }
     schema = dict(preview.snapshot.schema.resources)["unifi_device"]
-    from ubitofu.generate import _render_generated_resource
+    from ubitofu.generate import render_generated_resource
     for device in devices:
         resource = resources.get(device.mac)
         assert resource is not None, f"{device.model} {device.mac} is missing from the snapshot"
-        rendered, _ = _render_generated_resource(resource, schema)
+        rendered, _ = render_generated_resource(resource, schema)
         assert device.mac.encode() in rendered
 
 

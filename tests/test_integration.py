@@ -21,7 +21,12 @@ from ubitofu.coverage import CoverageReport
 from ubitofu.enumerator import enumerate_controller
 from ubitofu.file_metadata import inspect_file_metadata
 from ubitofu.file_transaction import prepare_transaction
-from ubitofu.generate import GeneratedResource, GenerateSnapshot, render_generate
+from ubitofu.generate import (
+    GeneratedResource,
+    GenerateSnapshot,
+    render_generate,
+    render_generated_resource,
+)
 from ubitofu.manifest import spec_for_type
 from ubitofu.module_index import IndexedImport, ModuleIndex, index_effective_module
 from ubitofu.outcomes import decode_receipt, reconcile_outcome, render_json
@@ -536,3 +541,93 @@ def test_controller_deletion_commits_resource_and_import_removal_that_tofu_112_v
         ["tofu", "validate", "-no-color"], cwd=tmp_path, capture_output=True, text=True
     )
     assert validated.returncode == 0, validated.stdout + validated.stderr
+
+
+# What provider 0.114.0 declares for part of unifi_network, and what it read
+# when the default network of a Network 10.6.109 site was imported: nulls,
+# an empty string and empty lists among the set values.
+_NETWORK_SCHEMA = {
+    "format_version": "1.0",
+    "provider_schemas": {"registry.opentofu.org/jamesbraid/unifi": {"resource_schemas": {
+        "unifi_network": {"block": {"attributes": {
+            "id": {"type": "string", "computed": True},
+            "site": {"type": "string", "optional": True, "computed": True},
+            "name": {"type": "string", "required": True},
+            "subnet": {"type": "string", "optional": True},
+            "ipv6_ra_preferred_lifetime": {
+                "type": "string", "optional": True, "computed": True,
+            },
+            "ipv6_pd_prefixid": {"type": "string", "optional": True, "computed": True},
+            "firewall_zone_id": {"type": "string", "optional": True, "computed": True},
+            "ip_aliases": {"type": ["list", "string"], "optional": True, "computed": True},
+            "dhcp_relay": {
+                "nested_type": {"nesting_mode": "single", "attributes": {
+                    "enabled": {"type": "bool", "optional": True, "computed": True},
+                    "servers": {"type": ["list", "string"], "optional": True},
+                }},
+                "optional": True,
+                "computed": True,
+            },
+        }}},
+    }}},
+}
+_NETWORK_READ = {
+    "id": "6b0902c57feee28e7fb5506b",
+    "site": "zyyt2i9w",
+    "name": "Default",
+    "subnet": "192.168.1.1/24",
+    "ipv6_ra_preferred_lifetime": "4h0m0s",
+    "ipv6_pd_prefixid": "",
+    "firewall_zone_id": None,
+    "ip_aliases": [],
+    "dhcp_relay": {"enabled": False, "servers": None},
+}
+
+
+def test_reconcile_appends_the_bytes_generate_renders_for_the_same_read(tmp_path):
+    (tmp_path / "main.tf").write_bytes(b"terraform {}\n")
+    module = index_effective_module(workdir=tmp_path)
+    schema = parse_provider_schema(_NETWORK_SCHEMA)
+    plan = parse_plan_document(
+        {"format_version": "1.2", "errored": False, "resource_changes": []}
+    )
+    controller = build_controller_snapshot(
+        records=(("unifi_network", _NETWORK_READ["id"], {"_id": _NETWORK_READ["id"]}),),
+        covered_resource_types=("unifi_network",),
+        name_hints={("unifi_network", _NETWORK_READ["id"]): "Default"},
+    )
+    address = parse_opentofu_address("unifi_network.default")
+    projection = project_controller_snapshot(
+        plan=plan,
+        controller=controller,
+        schema=schema,
+        reads={address: _object(_NETWORK_READ)},
+    )
+    snapshot = _capture_source_files(
+        normalize_reconcile_snapshot(plan=plan, schema=schema, live=projection, module=module),
+        tmp_path,
+    )
+    preview = render_reconcile(snapshot=snapshot, plan=build_reconcile_plan(snapshot))
+    [appended] = preview.files
+
+    generated, _ = render_generated_resource(
+        GeneratedResource(address.absolute, "unifi_network", "default", _object(_NETWORK_READ)),
+        dict(schema.resources)["unifi_network"],
+    )
+
+    assert generated == (
+        b'resource "unifi_network" "default" {\n'
+        b"  dhcp_relay                 = {\n"
+        b"    enabled = false,\n"
+        b"  }\n"
+        b'  ipv6_ra_preferred_lifetime = "4h0m0s"\n'
+        b'  name                       = "Default"\n'
+        b'  site                       = "zyyt2i9w"\n'
+        b'  subnet                     = "192.168.1.1/24"\n'
+        b"}\n"
+    )
+    assert appended.candidate == (
+        b"# ubitofu: reconcile-preview v1\n\n"
+        + generated
+        + b'import {\n  to = unifi_network.default\n  id = "6b0902c57feee28e7fb5506b"\n}\n'
+    )

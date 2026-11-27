@@ -16,6 +16,7 @@ from ubitofu.reconcile_model import (
     AppendResource,
     Disposition,
     FileIdentity,
+    ProviderSchema,
     ReasonCode,
     ReconcilePlan,
     ReconcileSnapshot,
@@ -42,7 +43,29 @@ def _snapshot_files(tmp_path, files: dict[str, bytes]) -> ReconcileSnapshot:
         )
         for name, source in sorted(files.items())
     )
-    return ReconcileSnapshot((), module, identities, "controller")
+    return ReconcileSnapshot((), module, identities, "controller", _SCHEMA)
+
+
+# The provider 0.114.0 attributes these appends touch, plus the shapes the
+# secret checks need a schema to admit.
+_SCHEMA = ProviderSchema((
+    ("unifi_network", freeze_value({"block": {"attributes": {
+        "id": {"type": "string", "computed": True},
+        "name": {"type": "string", "required": True},
+        "vlan": {"type": "number", "optional": True},
+        "credential": {"type": "string", "optional": True},
+        "opaque_value": {"type": "string", "optional": True},
+    }}})),
+    ("unifi_wlan", freeze_value({"block": {"attributes": {
+        "id": {"type": "string", "computed": True},
+        "name": {"type": "string", "required": True},
+        "passphrase": {"type": "string", "optional": True, "sensitive": True},
+        "passphrase_wo": {
+            "type": "string", "optional": True, "sensitive": True, "write_only": True,
+        },
+        "nested": {"type": ["object", {"passphrase": "string"}], "optional": True},
+    }}})),
+))
 
 
 def _plan(*edits) -> ReconcilePlan:
@@ -158,6 +181,10 @@ def test_append_declares_only_renderer_owned_secret_binding(tmp_path) -> None:
         b'resource "unifi_wlan" "guest" {\n'
         b'  name       = "guest"\n'
         b"  passphrase = var.wlan_guest_psk\n"
+        b"\n"
+        b"  lifecycle {\n"
+        b"    ignore_changes = [passphrase_wo]\n"
+        b"  }\n"
         b"}\n"
         b"import {\n  to = unifi_wlan.guest\n  id = \"synthetic-id\"\n}\n"
     )
@@ -169,7 +196,6 @@ def test_append_declares_only_renderer_owned_secret_binding(tmp_path) -> None:
 
 def test_append_writes_a_provider_nested_block_as_repeated_blocks(tmp_path) -> None:
     """Catches `schedule = [...]`, which OpenTofu rejects for a block type."""
-    from ubitofu.reconcile_model import ProviderSchema
     from ubitofu.reconcile_renderer import render_reconcile
 
     # unifi_wlan's schedule block as provider 0.114.0 declares it.
@@ -206,8 +232,7 @@ def test_append_writes_a_provider_nested_block_as_repeated_blocks(tmp_path) -> N
     assert candidates[PurePosixPath("reconciled_new.tf")] == (
         b"# ubitofu: reconcile-preview v1\n\n"
         b'resource "unifi_wlan" "guest" {\n'
-        b'  name       = "guest"\n'
-        b"  passphrase = var.wlan_guest_psk\n"
+        b'  name = "guest"\n'
         b"\n"
         b"  schedule {\n"
         b'    day_of_week = "mon"\n'
@@ -217,6 +242,56 @@ def test_append_writes_a_provider_nested_block_as_repeated_blocks(tmp_path) -> N
         b"}\n"
         b"import {\n  to = unifi_wlan.guest\n  id = \"synthetic-id\"\n}\n"
     )
+
+
+def test_append_binds_its_own_secret_attribute_instead_of_blocking(tmp_path) -> None:
+    """Catches treating the renderer-owned passphrase binding as an unbound secret."""
+    from ubitofu.reconcile_renderer import render_reconcile
+
+    snapshot = _snapshot(tmp_path, b"terraform {}\n")
+    address = parse_opentofu_address("unifi_wlan.guest")
+    resource = freeze_value({"name": "guest", "passphrase": "synthetic-wlan-secret"})
+    plan = ReconcilePlan((
+        ResourceDecision(
+            address,
+            Disposition.APPEND,
+            ReasonCode.LIVE_RESOURCE_NEW,
+            (AppendResource(address, resource), AppendImport(address, "synthetic-id")),
+            (),
+        ),
+    ))
+
+    preview = render_reconcile(snapshot=snapshot, plan=plan)
+    candidate = {item.relative_path: item.candidate for item in preview.files}[
+        PurePosixPath("reconciled_new.tf")
+    ]
+
+    assert candidate is not None
+    assert b"passphrase = var.wlan_guest_psk\n" in candidate
+    assert b"synthetic-wlan-secret" not in candidate
+
+
+def test_append_without_a_provider_schema_renders_nothing(tmp_path) -> None:
+    """Catches rendering a read whose settable and secret attributes are unknown."""
+    from ubitofu.reconcile_renderer import render_reconcile
+
+    snapshot = replace(_snapshot(tmp_path, b"terraform {}\n"), schema=ProviderSchema(()))
+    address = parse_opentofu_address("unifi_network.guest")
+    resource = freeze_value({"name": "guest"})
+    plan = ReconcilePlan((
+        ResourceDecision(
+            address,
+            Disposition.APPEND,
+            ReasonCode.LIVE_RESOURCE_NEW,
+            (AppendResource(address, resource), AppendImport(address, "synthetic-id")),
+            (),
+        ),
+    ))
+
+    preview = render_reconcile(snapshot=snapshot, plan=plan)
+
+    assert preview.valid is False
+    assert preview.files == ()
 
 
 def test_append_blocks_unknown_secret_shaped_values_without_rendering_them(tmp_path) -> None:
@@ -356,6 +431,7 @@ def test_append_uses_the_active_tofu_extension_in_a_tofu_module(tmp_path) -> Non
 
 def test_render_returns_no_partial_output_when_generation_is_invalid(tmp_path, monkeypatch) -> None:
     """Catches returning the import or variable candidate after generated HCL fails validation."""
+    import ubitofu.generate as generate
     import ubitofu.reconcile_renderer as renderer
 
     snapshot = _snapshot(tmp_path, b'terraform {}\n')
@@ -371,7 +447,7 @@ def test_render_returns_no_partial_output_when_generation_is_invalid(tmp_path, m
             (),
         ),
     ))
-    monkeypatch.setattr(renderer, "render_resource", lambda *args, **kwargs: "resource {")
+    monkeypatch.setattr(generate, "render_resource", lambda *args, **kwargs: "resource {")
 
     preview = renderer.render_reconcile(snapshot=snapshot, plan=plan)
 
@@ -382,6 +458,7 @@ def test_render_returns_no_partial_output_when_owned_formatting_cannot_start(
     tmp_path, monkeypatch
 ) -> None:
     """Catches an unavailable formatter escaping after the preview has assembled candidates."""
+    import ubitofu.generate as generate
     import ubitofu.reconcile_renderer as renderer
 
     snapshot = _snapshot(tmp_path, b'terraform {}\n')
@@ -400,7 +477,7 @@ def test_render_returns_no_partial_output_when_owned_formatting_cannot_start(
     def unavailable(*_args, **_kwargs) -> str:
         raise FileNotFoundError
 
-    monkeypatch.setattr(renderer, "render_resource", unavailable)
+    monkeypatch.setattr(generate, "render_resource", unavailable)
 
     assert renderer.render_reconcile(snapshot=snapshot, plan=plan).files == ()
 

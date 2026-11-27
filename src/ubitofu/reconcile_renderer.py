@@ -8,11 +8,10 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from .cleaner import VarRef
 from .controller_projection import _secret_shaped
 from .hcl_index import ByteSpan, index_hcl
 from .hcl_patches import BytePatch, apply_patches
-from .hcl_writer import render_resource, render_variable
+from .hcl_writer import render_variable
 from .import_emitter import render_import
 from .module_index import IndexedImport, IndexedResource, ModuleIndex, reindex_module
 from .outcomes import OutcomeItem
@@ -30,7 +29,7 @@ from .reconcile_model import (
     UpdateScalar,
 )
 from .runtime import GENERATION_SCAFFOLD_PATH
-from .secrets import SECRETS, var_name
+from .secrets import SECRETS
 from .values import FrozenObject, FrozenValue
 
 _GENERATED_RESOURCES = "reconciled_new"
@@ -409,34 +408,29 @@ def _attribute_insertion(body: bytes, name: str, value: bytes) -> bytes:
 def _render_appended_resource(
     append: AppendResource, resource_schema: FrozenObject | None
 ) -> tuple[bytes, set[str]]:
-    attrs = _thaw_object(append.resource)
-    names: set[str] = set()
-    safe_attributes: set[str] = set()
-    for rule in SECRETS:
-        if rule.resource_type != append.address.resource_type:
-            continue
-        name = var_name(rule, {"name": append.address.name})
-        attrs[rule.attr] = VarRef(f"var.{name}")
-        names.add(name)
-        safe_attributes.add(rule.attr)
+    """Render one appended resource exactly as generate renders the same read."""
+    # generate imports this module's ProposedFile.
+    from .generate import GeneratedResource, render_generated_resource  # noqa: PLC0415
+
+    if resource_schema is None:
+        raise ValueError("appended resource has no provider schema")  # noqa: E501  # pragma: no mutate — equivalent: render_reconcile turns any ValueError into an invalid preview and drops the message
+    safe_attributes = {
+        rule.attr for rule in SECRETS if rule.resource_type == append.address.resource_type
+    }
+    # Generate strips a secret-shaped value and ignores its changes. An
+    # append blocks instead: reconcile must not adopt a secret it cannot bind.
     if _has_unbound_secret(append.resource, safe_attributes):
         raise ValueError("unbound secret-shaped append attribute")
-    # The provider's read holds a nested block as a list, which only renders
-    # as valid HCL written out as repeated blocks.
-    block_types: tuple[str, ...] = ()
-    if resource_schema is not None:
-        block = _thaw_object(resource_schema)["block"]
-        assert isinstance(block, dict)
-        block_types = tuple(block.get("block_types", {}))
-    return (
-        render_resource(
-            append.address.resource_type,
-            append.address.name,
-            attrs,
-            block_attrs=block_types,
-        ).encode(),
-        names,
+    # pragma: no mutate start — equivalent: the address; the resource
+    # renderer reads only the type, name and values
+    resource = GeneratedResource(
+        append.address.absolute,
+        append.address.resource_type,
+        append.address.name,
+        append.resource,
     )
+    # pragma: no mutate end
+    return render_generated_resource(resource, resource_schema)
 
 
 def _thaw_object(value: FrozenObject) -> dict[str, object]:

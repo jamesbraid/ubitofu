@@ -247,7 +247,7 @@ def render_generate(snapshot: GenerateSnapshot) -> GeneratePreview:
         schema = schema_by_type.get(resource.resource_type)
         if schema is None:
             return _blocked_preview(snapshot, "unsupported-resource")
-        rendered, variable_names = _render_generated_resource(resource, schema)
+        rendered, variable_names = render_generated_resource(resource, schema)
         required_variables.update(variable_names)
         resource_chunks.append(rendered)
 
@@ -422,7 +422,7 @@ def _reference_generated(
     )
 
 
-def _render_generated_resource(
+def render_generated_resource(
     resource: GeneratedResource, schema: FrozenObject
 ) -> tuple[bytes, set[str]]:
     """Render one policy-safe resource and report its referenced variables."""
@@ -492,7 +492,7 @@ def generate_input_digests(snapshot: GenerateSnapshot) -> tuple[tuple[str, str],
         schema = schema_by_type.get(resource.resource_type)
         if schema is None:
             continue
-        rendered, _ = _render_generated_resource(resource, schema)
+        rendered, _ = render_generated_resource(resource, schema)
         safe_controller.append(
             (
                 resource.address,
