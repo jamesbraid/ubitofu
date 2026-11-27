@@ -58,7 +58,7 @@ UOS_SEEDED_IMAGE = (
 # unifi-containers publishes for a release candidate; like every other tag
 # here they are pinned by digest.
 UOS6_VERSION = "6.0.21"
-UOS6_BUILD = "6.0.21-1"  # rev fcbcd0f
+UOS6_BUILD = "6.0.21-2"  # rev 3c515e8
 # The Network app each UOS 6 image runs. -rc-seeded boots straight onto
 # Network 11; -rc-upgrade boots onto the 10.6 release with 11 staged beside
 # it, because Network 11 re-keys object ids only when it migrates an existing
@@ -66,8 +66,8 @@ UOS6_BUILD = "6.0.21-1"  # rev fcbcd0f
 UOS6_NETWORK_VERSION = "11.0.104"
 UOS6_UPGRADE_FROM_VERSION = "10.6.109"
 
-UOS6_SEEDED_DIGEST = "sha256:7311cdf67992168d9d5352ec423e9d5fe4306dba1ae1395ea6ff3e5283d07891"
-UOS6_UPGRADE_DIGEST = "sha256:e0d654faec6f8c3da44c7cd509d0f9096070ff8cca98e17d1af2eaadd1b3e9a6"
+UOS6_SEEDED_DIGEST = "sha256:67c45ed8023c286c62670d6e03b32785ca045a8218c532bdcc9f8bd2c0d2dc0c"
+UOS6_UPGRADE_DIGEST = "sha256:0a857fb2e9216e0d79c19a7dda4251c6e0ab49a5a9fa7a5930ac35969495c823"
 
 UOS6_SEEDED_IMAGE = (
     f"ghcr.io/jamesbraid/unifi-os-server:{UOS6_VERSION}-rc-seeded@{UOS6_SEEDED_DIGEST}"
