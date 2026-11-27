@@ -10,7 +10,7 @@ records the migrator's own old-to-new id table, which is what lets the
 scenario check that rekey mapped each object to the right UUID and not just
 to some UUID.
 
-Both scenarios need provider behaviour the registry does not serve yet:
+The scenarios need provider behaviour the registry does not serve yet:
 importing a UUID handle, re-homing a re-keyed object, and the stale-id error.
 They run against a provider build named by UNIFI_TEST_PROVIDER_BUILD and skip
 without one.
@@ -342,3 +342,105 @@ def test_network_10_site_survives_the_upgrade_through_rekey(
     code, outcome = _ubitofu(sbx, capsys, "reconcile")
     assert code == 0, _blocking(outcome)
     assert {item["reason_code"] for item in outcome["items"]} == {"no_change"}, outcome
+
+
+# The adopted object whose state this scenario ages. Network 11 re-homes a
+# network itself, so it is refreshed, not refused, and the plan rekey makes
+# around the refusals upgrades its state the way any plan does.
+_AGED = "unifi_network.lab_net"
+
+
+def _age_stored_schema(sbx, address: str) -> None:
+    """Store *address* under the schema version before the current one.
+
+    The site this reproduces carried unifi_device at schema version 2 from
+    0.101.2 into a provider serving version 3. The pinned registry release
+    and the provider build serve the same schema versions, so nothing here
+    ages state on its own, and this does it in a controlled way instead: a
+    network is lowered from version 1 to 0. The provider's 0 -> 1 upgrader
+    only turns integer durations into duration strings, and leaves values
+    already in the current shape alone, so the aged state is one the
+    provider can still upgrade. This is the test harness writing state;
+    ubitofu never does.
+    """
+    raw = json.loads(sbx.tofu("state", "pull").stdout)
+    resource_type, name = address.split(".")
+    (resource,) = [
+        item for item in raw["resources"]
+        if (item["mode"], item["type"], item["name"]) == ("managed", resource_type, name)
+    ]
+    (instance,) = resource["instances"]
+    assert instance["schema_version"] == 1, instance["schema_version"]
+    instance["schema_version"] = 0
+    raw["serial"] += 1
+    aged = sbx.workdir.parent / "aged.tfstate"
+    aged.write_text(json.dumps(raw))
+    sbx.tofu("state", "push", str(aged))
+    aged.unlink()
+
+
+@needs_provider_build
+def test_rekey_reads_state_an_older_provider_release_wrote(
+    uos6_upgrade_controller, make_sandbox, tmp_path, monkeypatch, capsys
+):
+    """Adopt with the registry release, upgrade to Network 11, then rekey on the build.
+
+    An operator moves to the provider release that supports Network 11 and
+    runs rekey before anything else, so state still holds what the older
+    release wrote. `tofu show -json` refuses to render that state, and only
+    a plan or apply upgrades it, which the stale ids rekey exists to fix
+    block. rekey reads state raw and must work anyway.
+    """
+    ctl = uos6_upgrade_controller
+    if not ctl.container_id:
+        pytest.skip("the Network 11 upgrade runs inside the container; URL mode has none")
+    monkeypatch.delenv("TF_CLI_CONFIG_FILE", raising=False)
+    seeder = Seeder(ctl)
+    try:
+        assert _network_version(seeder, _SITE) == pins.UOS6_UPGRADE_FROM_VERSION
+        _seed_rekeyed_kinds(seeder, _SITE)
+    finally:
+        seeder.close()
+    sbx = make_sandbox(ctl, _SITE)
+    sbx.init()
+
+    # On 10.6, with the registry release the providers file pins.
+    selected = json.loads(sbx.tofu("version", "-json").stdout)["provider_selections"]
+    assert selected == {pins.PROVIDER_SOURCE: pins.PROVIDER_VERSION}, selected
+    code, outcome = _ubitofu(sbx, capsys, "reconcile")
+    assert code == 0, _blocking(outcome)
+    sbx.apply()
+    before = _state_ids(sbx)
+    assert _SEEDED_ADDRESSES <= set(before), sorted(_SEEDED_ADDRESSES - set(before))
+    _age_stored_schema(sbx, _AGED)
+
+    code, output = _exec(ctl, "python3", "-m", "unifi_runtime.upgrade")
+    assert code == 0, output[-3000:]
+    code, raw = _exec(ctl, "cat", "/unifi/id-mapping.json")
+    assert code == 0, raw
+    migrated = {row["source"]: row["target"] for row in json.loads(raw)}
+
+    sbx.switch_to_provider_build(tmp_path, monkeypatch)
+    # What rekey used to read state through, failing as it did on the site.
+    shown = sbx.tofu_result("show", "-json")
+    assert shown.returncode == 1, shown.stdout[-3000:]
+    assert (
+        f"schema version 0 for {_AGED} in state does not match version 1 from the provider"
+        in shown.stderr
+    ), shown.stderr[-3000:]
+
+    sources = _sources(sbx)
+    code, dry = _ubitofu(sbx, capsys, "rekey")
+    assert code == 0, _blocking(dry)
+    assert _sources(sbx) == sources
+    mappings = {item["address"]: item for item in dry["payload"]["mappings"]}
+    assert mappings[_AGED]["old_id"] == before[_AGED], mappings.get(_AGED)
+    assert mappings[_AGED]["new_id"] == migrated[before[_AGED]], mappings[_AGED]
+    for item in mappings.values():
+        assert migrated.get(item["old_id"]) == item["new_id"], item
+    expected = {address for address, old in before.items() if old in migrated}
+    assert set(mappings) >= expected, sorted(expected - set(mappings))
+    # A dry run only reads: the aged state is as the harness left it.
+    pulled = json.loads(sbx.tofu("state", "pull").stdout)
+    aged = [item for item in pulled["resources"] if item["name"] == "lab_net"]
+    assert [item["instances"][0]["schema_version"] for item in aged] == [0]

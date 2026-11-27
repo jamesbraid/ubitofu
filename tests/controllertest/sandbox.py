@@ -100,6 +100,13 @@ class Sandbox:
     def init(self) -> None:
         self.tofu("init", "-input=false")
 
+    def switch_to_provider_build(self, tmp_path: Path, monkeypatch) -> None:
+        """Move an initialised workdir onto the provider build, as upgrading
+        the provider does. Both this sandbox's tofu and the tofu ubitofu
+        starts pick it up."""
+        use_provider_build(tmp_path, monkeypatch)
+        self._env["TF_CLI_CONFIG_FILE"] = os.environ["TF_CLI_CONFIG_FILE"]
+
     def apply(self) -> None:
         self.tofu("apply", "-auto-approve", "-input=false")
 
