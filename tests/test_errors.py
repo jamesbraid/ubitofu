@@ -9,6 +9,7 @@ from ubitofu.errors import (
     ExternalDocumentError,
     TofuExecutionError,
     render_safe_error,
+    tofu_diagnostics,
 )
 
 
@@ -38,3 +39,85 @@ def test_typed_errors_retain_their_typed_context():
     error = TofuExecutionError("plan", 2, "execution failed")
 
     assert (error.command, error.exit_code, error.reason) == ("plan", 2, "execution failed")
+
+
+# What OpenTofu 1.12 printed for `show -json` over state an older provider
+# release wrote: no diagnostic box, one bare line.
+_MARSHAL_FAILURE = (
+    "Failed to marshal state to json: schema version 2 for unifi_device.basement_lab "
+    "in state does not match version 3 from the provider"
+)
+# A boxed diagnostic as OpenTofu colours it, its body quoting a value.
+_BOXED = (
+    "\x1b[31m╷\x1b[0m\x1b[0m\n"
+    "\x1b[31m│\x1b[0m \x1b[0m\x1b[1m\x1b[31mError: \x1b[0m\x1b[0m\x1b[1m"
+    "Invalid value for unifi_wlan.LAN_X\x1b[0m\n"
+    "\x1b[31m│\x1b[0m \x1b[0m\n"
+    "\x1b[31m│\x1b[0m \x1b[0m\x1b[0mpassphrase = \"hunter22-body\" is too short\n"
+    "\x1b[31m╵\x1b[0m\x1b[0m\n"
+)
+
+
+def test_tofu_diagnostics_keep_a_bare_failure_line():
+    """Catches the cause of a failed show being dropped, as it was before."""
+    assert tofu_diagnostics(f"{_MARSHAL_FAILURE}\n\n", {}) == (_MARSHAL_FAILURE,)
+    assert tofu_diagnostics(f"Usage: tofu show\n{_MARSHAL_FAILURE}", {}) == (
+        _MARSHAL_FAILURE,
+    )
+    assert tofu_diagnostics("", {}) == ()
+
+
+def test_tofu_diagnostics_keep_only_error_summaries_never_their_bodies():
+    """Catches a diagnostic body, which may quote a value, reaching the operator."""
+    stderr = _BOXED + _BOXED.replace("Error: ", "Warning: ").replace("LAN_X", "warned")
+
+    assert tofu_diagnostics(stderr + _BOXED + _MARSHAL_FAILURE, {}) == (
+        "Invalid value for unifi_wlan.LAN_X",
+    )
+
+
+def test_tofu_diagnostics_remove_secret_environment_values():
+    """Catches an API key, password or input variable value being echoed."""
+    stderr = (
+        "Error: login as admin with placeholder-key-long failed\n"
+        "Error: variable wifi is bcde, abcdef or xyz\n"
+        "Error: GET https://operator:pw@controller.invalid/api failed\n"
+    )
+    environ = {
+        "UNIFI_API_KEY": "placeholder-key-long",
+        # Inside the next value and sorting after it, so only longest-first works.
+        "TF_VAR_wifi_short": "bcde",
+        "TF_VAR_wifi": "abcdef",
+        "TF_VAR_tiny": "xyz",
+        "HOME": "admin",
+    }
+
+    assert tofu_diagnostics(stderr, environ) == (
+        "login as admin with [redacted] failed",
+        "variable wifi is [redacted], [redacted] or xyz",
+        "GET https://[redacted]@controller.invalid/api failed",
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["UNIFI_PASSWORD", "tf_var_x", "GH_TOKEN", "CLIENT_SECRET", "CREDENTIAL", "AUTH"]
+)
+def test_tofu_diagnostics_treat_credential_names_as_secret(name):
+    assert tofu_diagnostics("Error: saw hidden-value", {name: "hidden-value"}) == (
+        "saw [redacted]",
+    )
+
+
+def test_tofu_failure_renders_what_tofu_said_bounded():
+    """Catches a tofu failure saying only that it failed, or saying too much."""
+    many = tuple(f"error {n}" for n in range(5))
+
+    assert render_safe_error(TofuExecutionError("show", 1, "execution failed", (
+        _MARSHAL_FAILURE,
+    ))) == f"tofu show failed (exit 1): execution failed; {_MARSHAL_FAILURE}"
+    assert render_safe_error(TofuExecutionError("plan", 1, "execution failed", many)) == (
+        "tofu plan failed (exit 1): execution failed; error 0; error 1; error 2"
+    )
+    assert render_safe_error(
+        TofuExecutionError("plan", 1, "execution failed", ("a\x1b[31m\tb", "x" * 300))
+    ) == f"tofu plan failed (exit 1): execution failed; a [31m b; {'x' * 200}"

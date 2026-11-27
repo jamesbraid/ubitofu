@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a Network 11 site the stale ids block both. A site whose state came from
   0.101.2, which stored `unifi_device` at schema version 2, could not run
   `rekey` at all. It now reads raw state with `tofu state pull`.
+- A failed tofu command says why. The error held only the exit code, so
+  `tofu show failed (exit 1): execution failed` gave no cause. It now ends
+  with OpenTofu's error summaries, at most three short lines. Diagnostic
+  bodies are dropped, and so are the values of `TF_VAR_*` and
+  credential-named environment variables and any credentials in a URL.
 
 ## [0.10.2] - 2026-09-26
 

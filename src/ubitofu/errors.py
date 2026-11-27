@@ -1,8 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 James Braid
-"""Typed operational failures whose public rendering never includes raw input."""
+"""Typed operational failures whose public rendering never includes raw input.
+
+The one exception is what OpenTofu said when it failed: its diagnostic
+summaries, with every secret-looking environment value removed, a few short
+lines at most. Without them an operator sees only that tofu failed.
+"""
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 _SAFE_TOKEN = re.compile(r"^[a-zA-Z0-9_./{}:-]{1,120}$")
@@ -38,12 +44,17 @@ class TofuExecutionError(UbitofuError):
     command: str
     exit_code: int
     reason: str
+    # What tofu said, already through tofu_diagnostics.
+    detail: tuple[str, ...]
 
-    def __init__(self, command: str, exit_code: int, reason: str) -> None:
+    def __init__(
+        self, command: str, exit_code: int, reason: str, detail: tuple[str, ...] = ()
+    ) -> None:
         RuntimeError.__init__(self)
         object.__setattr__(self, "command", command)
         object.__setattr__(self, "exit_code", exit_code)
         object.__setattr__(self, "reason", reason)
+        object.__setattr__(self, "detail", detail)
 
 
 @dataclass(init=False)
@@ -72,6 +83,59 @@ class ControllerResponseError(UbitofuError):
         object.__setattr__(self, "reason", reason)
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_URL_USERINFO = re.compile(r"(?<=://)[^/@\s]+@")
+# Environment variables whose values tofu may hold and must never echo: every
+# input variable, and anything named like a credential, such as the
+# controller API key the provider reads.
+_SECRET_NAME = re.compile(r"^TF_VAR_|KEY|PASS|TOKEN|SECRET|CREDENTIAL|AUTH", re.IGNORECASE)
+_DETAIL_LINES = 3
+_DETAIL_CHARS = 200
+
+
+def tofu_diagnostics(stderr: str, environ: Mapping[str, str]) -> tuple[str, ...]:
+    """Reduce tofu's stderr to the summaries of its errors, safe to print.
+
+    A diagnostic's summary names what failed; its body may quote
+    configuration or controller values, so only summaries are kept. Output
+    with no diagnostic, such as a JSON rendering failure, keeps its last line.
+    The values of secret-looking environment variables are removed wherever
+    they appear, and so are credentials in URLs.
+    """
+    lines = [
+        _ANSI.sub("", line).strip(" \t\r│╷╵") for line in stderr.splitlines()
+    ]
+    lines = [line for line in lines if line]
+    summaries = [line.removeprefix("Error: ") for line in lines if line.startswith("Error: ")]
+    kept: list[str] = []
+    for line in summaries or lines[-1:]:
+        if line not in kept:
+            kept.append(line)
+    secrets = sorted(
+        (
+            value
+            for name, value in environ.items()
+            if _SECRET_NAME.search(name) and len(value) >= 4
+        ),
+        key=len,
+        reverse=True,
+    )
+    redacted = []
+    for line in kept:
+        for value in secrets:
+            line = line.replace(value, "[redacted]")
+        redacted.append(_URL_USERINFO.sub("[redacted]@", line))
+    return tuple(redacted)
+
+
+def _detail(lines: tuple[str, ...]) -> str:
+    bounded = [
+        _CONTROL.sub(" ", line)[:_DETAIL_CHARS] for line in lines[:_DETAIL_LINES]
+    ]
+    return "".join(f"; {line}" for line in bounded)
+
+
 def _token(value: str, fallback: str) -> str:
     return value if _SAFE_TOKEN.fullmatch(value) else fallback
 
@@ -85,7 +149,7 @@ def render_safe_error(error: BaseException) -> str:
     if isinstance(error, TofuExecutionError):
         return (
             f"tofu {_token(error.command, 'command')} failed "
-            f"(exit {error.exit_code}): {_reason(error.reason)}"
+            f"(exit {error.exit_code}): {_reason(error.reason)}{_detail(error.detail)}"
         )
     if isinstance(error, ExternalDocumentError):
         return (

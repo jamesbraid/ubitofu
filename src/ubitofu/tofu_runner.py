@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from .errors import ExternalDocumentError, TofuExecutionError
+from .errors import ExternalDocumentError, TofuExecutionError, tofu_diagnostics
 from .tofu_json import PlanDiagnostic, parse_plan_diagnostics, validate_document_header
 
 # Guard by MUTATION, not by "not-plan". Read-only inspection (show, state
@@ -63,7 +63,12 @@ class TofuRunner:
     ) -> subprocess.CompletedProcess[str]:
         proc = self._exec(args)
         if proc.returncode not in allowed_exit_codes:
-            raise TofuExecutionError(args[0], proc.returncode, "execution failed")
+            raise TofuExecutionError(
+                args[0],
+                proc.returncode,
+                "execution failed",
+                tofu_diagnostics(proc.stderr or "", os.environ),
+            )
         return proc
 
     def plan(

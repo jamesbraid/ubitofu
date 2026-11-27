@@ -416,3 +416,33 @@ def test_plan_diagnostics_refuses_a_preexisting_plan_path(tmp_path):
     assert caught.value.reason == "output path already exists"
     assert plan.read_bytes() == b"must survive"
     assert calls == []
+
+
+def test_failed_tofu_says_why_without_secret_values(tmp_path, monkeypatch):
+    """Catches tofu's own explanation being dropped, or carrying a secret along."""
+    stderr = (
+        "Failed to marshal state to json: schema version 2 for unifi_device.basement_lab "
+        "in state does not match version 3 from the provider k3y-value-1"
+    )
+    monkeypatch.setenv("UNIFI_API_KEY", "k3y-value-1")
+
+    def run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr=stderr)
+
+    with pytest.raises(TofuExecutionError) as caught:
+        TofuRunner(workdir=tmp_path, _runner=run).pull_state()
+    assert caught.value.detail == (stderr.replace("k3y-value-1", "[redacted]"),)
+    assert str(caught.value) == (
+        "tofu state failed (exit 1): execution failed; Failed to marshal state to json: "
+        "schema version 2 for unifi_device.basement_lab in state does not match version 3 "
+        "from the provider [redacted]"
+    )
+
+
+def test_a_failure_without_stderr_has_no_detail(tmp_path):
+    def run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout="")
+
+    with pytest.raises(TofuExecutionError) as caught:
+        TofuRunner(workdir=tmp_path, _runner=run).pull_state()
+    assert caught.value.detail == ()
