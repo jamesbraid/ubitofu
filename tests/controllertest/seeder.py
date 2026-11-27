@@ -6,6 +6,8 @@ Contract: a failed seed fails the scenario; it must never decay into an
 empty-collection skip (a fresh controller has empty collections for nearly
 everything — a gate that skips on empty is vacuously green).
 """
+import base64
+import os
 import time
 from typing import Any
 
@@ -17,6 +19,11 @@ from .support import RunningController
 
 class SeedError(Exception):
     pass
+
+
+def wireguard_key() -> str:
+    """A random WireGuard key: 32 bytes, base64. The controller checks only the shape."""
+    return base64.b64encode(os.urandom(32)).decode()
 
 
 class Seeder:
@@ -176,6 +183,32 @@ class Seeder:
     def create_ap_group(self, site: str, name: str) -> dict:
         return dict(self._v2("POST", f"/v2/api/site/{site}/apgroups",
                              {"name": name, "device_macs": []}))
+
+    # --- WireGuard -----------------------------------------------------------
+    def create_wireguard_server(self, site: str, name: str, *, subnet: str,
+                                port: int) -> dict:
+        data = self._call("POST", f"/api/s/{site}/rest/networkconf", {
+            "name": name, "purpose": "remote-user-vpn", "enabled": True,
+            "vpn_type": "wireguard-server", "ip_subnet": subnet, "local_port": port,
+            "x_wireguard_private_key": wireguard_key(),
+            # The UI binds a new server to the first WAN on every address; left
+            # unset, adoption plans the provider's default of the same.
+            "wireguard_interface": "wan", "wireguard_local_wan_ip": "any",
+        })
+        if not data:
+            raise SeedError("create_wireguard_server: empty data")
+        return data[0]
+
+    def create_wireguard_peer(self, site: str, network_id: str, name: str, *,
+                              interface_ip: str, public_key: str) -> dict:
+        """Add one peer; the controller only takes peers as a batch."""
+        created = self._v2("POST", f"/v2/api/site/{site}/wireguard/{network_id}/users/batch", [{
+            "name": name, "interface_ip": interface_ip, "public_key": public_key,
+            "allowed_ips": [f"{interface_ip}/32"],
+        }])
+        if not isinstance(created, list) or len(created) != 1:
+            raise SeedError(f"create_wireguard_peer: expected one peer, got {created!r}")
+        return dict(created[0])
 
     # --- user groups --------------------------------------------------------
     def create_user_group(self, site: str, name: str, *, down_kbps: int,

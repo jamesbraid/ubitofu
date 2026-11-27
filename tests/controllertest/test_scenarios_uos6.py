@@ -32,7 +32,7 @@ import pytest
 
 from . import pins
 from .sandbox import needs_provider_build, use_provider_build
-from .seeder import Seeder
+from .seeder import Seeder, wireguard_key
 from .support import UOS_RUN_KWARGS, unavailable
 
 pytestmark = [pytest.mark.controller, pytest.mark.uos]
@@ -86,6 +86,62 @@ def _seed_rekeyed_kinds(seeder: Seeder, site: str) -> None:
     seeder.create_ap_group(site, "lab-aps")
     seeder.create_port_profile(site, "lab-port", native_network_id=network["_id"])
     seeder.create_user_group(site, "lab-users", down_kbps=10000, up_kbps=5000)
+
+
+def _seed_what_names_cannot_tell_apart(seeder: Seeder, site: str) -> tuple[set[str], set[str]]:
+    """Seed the shapes of a real site that rekey cannot match by name alone.
+
+    Two policies named "allow established" run from the lab zone to two
+    different built-in zones, so only their destination tells them apart.
+    Two WireGuard peers on one server share the name "roamer" and differ
+    by public key. Returns the policies' destination zone ids and the peers'
+    addresses as reconcile names them.
+    """
+    zones = {zone["name"]: zone["_id"] for zone in seeder.list_zones(site)}
+    # Network 10.6 names its built-in VPN zone "Vpn"; fall back on another
+    # built-in zone if a later image does not.
+    other = next(name for name in ("Vpn", "Hotspot", "Dmz") if name in zones)
+    destinations = {zones["External"], zones[other]}
+    for destination in sorted(destinations):
+        seeder.create_firewall_policy(site, "allow established",
+                                      source_zone_id=zones["lab-zone"],
+                                      destination_zone_id=destination)
+    server = seeder.create_wireguard_server(site, "lab-wg", subnet="10.99.220.1/24",
+                                            port=51830)
+    for host in (2, 3):
+        seeder.create_wireguard_peer(site, server["_id"], "roamer",
+                                     interface_ip=f"10.99.220.{host}",
+                                     public_key=wireguard_key())
+    return destinations, {"unifi_wireguard_peer.roamer",
+                          "unifi_wireguard_peer.roamer_2"}
+
+
+_ZONE_LOOKUP = re.compile(r'data "unifi_firewall_zone" "([a-z0-9_]+)" \{\n.*?\n\}\n\n?',
+                          re.DOTALL)
+
+
+def _inline_built_in_zones(sbx) -> set[str]:
+    """Turn every zone lookup in the module into the literal id it found.
+
+    A module written before ubitofu looked zones up by name holds a built-in
+    zone only as its literal id, which no address manages and the re-key
+    changes. Returns the ids inlined.
+    """
+    state = json.loads(sbx.tofu("show", "-json").stdout)
+    found = {
+        item["name"]: item["values"]["id"]
+        for item in state["values"]["root_module"]["resources"]
+        if item["mode"] == "data" and item["type"] == "unifi_firewall_zone"
+    }
+    for path in sorted(sbx.workdir.glob("*.tf")):
+        text = path.read_text()
+        for name in _ZONE_LOOKUP.findall(text):
+            text = text.replace(f"data.unifi_firewall_zone.{name}.id", f'"{found[name]}"')
+        path.write_text(_ZONE_LOOKUP.sub("", text))
+    assert b"data.unifi_firewall_zone." not in b"".join(_sources(sbx).values())
+    # Drop the lookups from state, so nothing but the policies holds the ids.
+    sbx.apply()
+    return set(found.values())
 
 
 def _network_version(seeder: Seeder, site: str) -> str:
@@ -256,6 +312,7 @@ def test_network_10_site_survives_the_upgrade_through_rekey(
     try:
         assert _network_version(seeder, _SITE) == pins.UOS6_UPGRADE_FROM_VERSION
         _seed_rekeyed_kinds(seeder, _SITE)
+        built_in, peers = _seed_what_names_cannot_tell_apart(seeder, _SITE)
     finally:
         seeder.close()
     sbx = make_sandbox(ctl, _SITE)
@@ -264,7 +321,16 @@ def test_network_10_site_survives_the_upgrade_through_rekey(
     # On 10.6: adopt the site and prove it is in sync.
     _generate_fails_closed_on_coverage(sbx, capsys)
     before = _adopt(sbx, capsys)
-    assert _SEEDED_ADDRESSES <= set(before)
+    assert _SEEDED_ADDRESSES | peers <= set(before), sorted(
+        _SEEDED_ADDRESSES | peers - set(before))
+    twins = {address for address in before
+             if address.startswith("unifi_firewall_policy.allow_established")}
+    assert len(twins) == 2, sorted(before)
+    assert built_in <= _inline_built_in_zones(sbx)
+    _assert_no_changes(sbx)
+    # The lookups are gone from state too; only managed objects are left.
+    before = _state_ids(sbx)
+    assert all(zone in str(_sources(sbx)) for zone in built_in)
 
     # The upgrade, exactly as a console runs it, then the migrator's id table.
     code, output = _exec(ctl, "python3", "-m", "unifi_runtime.upgrade")
@@ -281,7 +347,7 @@ def test_network_10_site_survives_the_upgrade_through_rekey(
     # On 11, before any migration: the provider re-homes what it can find,
     # refuses the rest with the stale-id error, and nothing plans a create.
     refused, changes, drift = _plan_after_upgrade(sbx)
-    assert "unifi_firewall_policy.lab_block" in refused, refused
+    assert {"unifi_firewall_policy.lab_block", *twins} <= refused, refused
     creates = [change["address"] for change in changes
                if "create" in change["change"]["actions"]]
     assert creates == [], creates
@@ -310,7 +376,17 @@ def test_network_10_site_survives_the_upgrade_through_rekey(
             assert item["old_id"] == before[address], item
     assert {item["address"] for item in payload["refused"]} == refused
     assert all(item["status"] == "matched" for item in payload["refused"]), payload["refused"]
+    for item in payload["refused"]:
+        new_ids = [migrated.get(part) for part in before[item["address"]].split(":")]
+        assert item["import_id"].split(":")[-1] == new_ids[-1], item
     assert payload["deferred"] == []
+    # Nothing manages the built-in zones: the policies that name them teach
+    # their new ids, each to the UUID the migrator gave it.
+    learned = payload["learned"]
+    assert built_in <= {item["old_id"] for item in learned}, learned
+    for item in learned:
+        assert migrated.get(item["old_id"]) == item["new_id"], item
+        assert item["reason"] is None, item
 
     code, wet = _ubitofu(sbx, capsys, "rekey", "--write")
     assert code == 0, _blocking(wet)
@@ -341,7 +417,12 @@ def test_network_10_site_survives_the_upgrade_through_rekey(
 
     code, outcome = _ubitofu(sbx, capsys, "reconcile")
     assert code == 0, _blocking(outcome)
-    assert {item["reason_code"] for item in outcome["items"]} == {"no_change"}, outcome
+    # The WireGuard server's private key is write-only, so for it reconcile
+    # can only say it left the secret alone.
+    assert {item["reason_code"] for item in outcome["items"]} == {
+        "no_change", "secret_suppressed"}, outcome
+    assert {item["address"] for item in outcome["items"]
+            if item["reason_code"] == "secret_suppressed"} == {"unifi_vpn_server.lab_wg"}
 
 
 # The adopted object whose state this scenario ages. Network 11 re-homes a
