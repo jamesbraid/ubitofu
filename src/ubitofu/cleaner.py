@@ -62,7 +62,10 @@ def strip_secret_shaped(attrs: dict, _prefix: str = "") -> list[str]:  # type: i
                 if isinstance(entry, dict):
                     hits.extend(strip_secret_shaped(entry, f"{path}[{i}]."))
             remaining = [e for e in value if not (isinstance(e, dict) and not e)]
-            if remaining:
+            # Only a list that stripping emptied goes. One that was already
+            # empty is a value, and clean_resource kept it because the
+            # attribute is required.
+            if remaining or not value:
                 attrs[name] = remaining
             else:
                 del attrs[name]
@@ -134,7 +137,11 @@ def clean_resource(
         if not is_settable(schema):
             continue
         value = values.get(name)
-        if is_empty(value):
+        # A required collection has to be written even when the provider read
+        # it back empty: an AP group with no members reads device_macs = [],
+        # and leaving it out fails the plan as a missing argument. An empty
+        # string is still dropped, because the provider rejects it as input.
+        if is_empty(value) and not (value == [] and schema.get("required")):
             continue
         # Single/collection nested-object ATTRIBUTES live under `nested_type`
         # (not block_types). generate-config-out emits every child verbatim,

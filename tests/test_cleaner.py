@@ -34,6 +34,21 @@ def test_clean_drops_computed_and_empties_keeps_false():
     assert "domain_name" not in out   # empty string dropped (invalid input)
 
 
+def test_required_empty_value_is_kept():
+    schema = {"block": {"attributes": {
+        "device_macs": {"type": ["set", "string"], "required": True},
+        "tags": {"type": ["set", "string"], "optional": True},
+        "note": {"type": "string", "required": True},
+        "label": {"type": "string", "required": True},
+    }}}
+    out = clean_resource(
+        {"device_macs": [], "tags": [], "note": None, "label": ""}, schema
+    )
+    # An AP group with no members: dropping device_macs fails the plan as a
+    # missing required argument. Null and empty strings are still left out.
+    assert out == {"device_macs": []}
+
+
 def test_sensitive_becomes_varref_even_when_null():
     values = {"name": "wifi", "passphrase": None}
     out = clean_resource(values, SCHEMA,
@@ -245,6 +260,15 @@ def test_strip_secret_shaped_drops_emptied_containers():
     hits = strip_secret_shaped(attrs)
     assert hits == ["wireguard.private_key"]
     assert attrs == {}  # emptied dict removed entirely
+
+
+def test_strip_secret_shaped_keeps_a_list_that_was_already_empty():
+    from ubitofu.cleaner import strip_secret_shaped
+
+    # A required, memberless set such as an AP group's device_macs.
+    attrs = {"device_macs": [], "peers": [{"private_key": WG_KEY}]}
+    assert strip_secret_shaped(attrs) == ["peers[0].private_key"]
+    assert attrs == {"device_macs": []}
 
 
 def test_strip_secret_shaped_bool_and_int_names_untouched():
