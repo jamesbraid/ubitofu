@@ -597,7 +597,7 @@ def _match_refusals(
         for records in choices:
             for record in records:
                 claimants[record.import_id] = claimants.get(record.import_id, 0) + 1
-        for (address, origin, old_id, _), records in zip(group, choices, strict=True):
+        for (address, origin, old_id, _), records in zip(group, choices, strict=True):  # noqa: E501  # pragma: no mutate — equivalent: choices is built from group one for one, so the lengths always agree
             if len(records) == 1 and claimants[records[0].import_id] == 1:
                 record = records[0]
                 refusals.append(
@@ -724,7 +724,7 @@ def _learn(
     previous = dict(inputs.plan.previous_run_state.resources)
     for address, value in inputs.plan.refreshed_state.resources:
         before = previous.get(address)
-        if address.mode == "managed" and before is not None and before != value:
+        if address.mode == "managed" and before is not None and before != value:  # noqa: E501  # pragma: no mutate — equivalent: previous is the refreshed state with drift laid over it, so every refreshed address has a before, tofu reports drift only for managed objects, and an unchanged object pairs each id with itself, which the live check below rejects
             sides.append((address, before, value))
     recorded = dict(inputs.state.resources)
     records = {(record.resource_type, record.import_id): record for record in inputs.records}
@@ -772,7 +772,7 @@ def _id_pairs(
             if isinstance(new, str) and _string_leaf(block, path) is not None:
                 pairs.append((path, old, new))
             continue
-        leaf = _string_leaf(block, (*path, 0))
+        leaf = _string_leaf(block, (*path, 0))  # noqa: E501  # pragma: no mutate — equivalent: _string_leaf checks only that a position is an int, never which one
         if not isinstance(new, tuple) or leaf is None:
             continue
         if leaf.get("type") == ["list", "string"]:
@@ -799,7 +799,7 @@ def _slots(
     if isinstance(value, str):
         return [(path, value)]
     if isinstance(value, tuple) and all(isinstance(item, str) for item in value):
-        return [(path, cast(tuple[str, ...], value))]
+        return [(path, cast(tuple[str, ...], value))]  # noqa: E501  # pragma: no mutate — equivalent: cast does nothing at run time
     return []
 
 

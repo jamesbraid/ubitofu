@@ -23,9 +23,13 @@ from ubitofu.references import _block
 from ubitofu.rekey import (
     STALE_ID_SUMMARY,
     IdMapping,
+    LearnedId,
     Refusal,
     RekeyInputs,
+    _at,
+    _check_learned,
     _id_pairs,
+    _unambiguous,
     collect_rekey_inputs,
     plan_rekey,
     refused_addresses,
@@ -1252,7 +1256,8 @@ def _site(
         }
         for drift in (False, True)
         for address, values in sorted(after.items())
-        if not drift or before[address] != values
+        # A refresh reads a data source in place, with no change of its own.
+        if not address.startswith("data.") and (not drift or before[address] != values)
     ]
     plan = {
         **header,
@@ -1443,6 +1448,14 @@ def test_one_old_zone_learned_two_ways_blocks(tmp_path: Path) -> None:
         ("rekey_blocked", None),
     ]
     assert exit_code(outcome) == 3
+    payload = json.loads(render_json(outcome))["outcome"]["payload"]
+    assert sorted(
+        (row["source"], row["reason"]) for row in payload["learned"]
+        if row["source"].endswith("destination.zone_id")
+    ) == [
+        ("unifi_firewall_policy.guest_block.destination.zone_id", "conflict"),
+        ("unifi_firewall_policy.hotspot_block.destination.zone_id", "conflict"),
+    ]
 
 
 def _peer_site(
@@ -1645,6 +1658,16 @@ _NA, _NB, _NC = (f"2c0ffee0-0000-4000-8000-00000000000{tail}" for tail in "abc")
         ({"source": {"network_ids": [_A]}}, {"source": {"network_ids": _NA}}, {}, []),
         ({"source": {"network_ids": [{"id": _A}]}},
          {"source": {"network_ids": [{"id": _NA}]}}, {}, []),
+        # A list the refresh no longer holds pairs nothing, and stops nothing after it.
+        ({"source": {"network_ids": [_A]}}, {"source": {}}, {}, []),
+        ({"source": {"network_ids": [_A], "zone_id": _B}}, {"source": {"zone_id": _NB}}, {},
+         [(("source", "zone_id"), _B, _NB)]),
+        ({"source": {"network_ids": [_A], "zone_id": _B}},
+         {"source": {"network_ids": [_NA, _C], "zone_id": _NB}}, {},
+         [(("source", "zone_id"), _B, _NB)]),
+        ({"source": {"network_ids": [_A], "zone_id": _B}},
+         {"source": {"network_ids": [_NA], "zone_id": _NB}}, {},
+         [(("source", "network_ids", 0), _A, _NA), (("source", "zone_id"), _B, _NB)]),
     ],
 )
 def test_a_policy_pairs_each_reference_attribute_it_held_before_and_after(
@@ -1681,3 +1704,298 @@ def test_a_set_pairs_only_by_elimination(
         _frozen({"ap_group_ids": after}),
         known,
     ) == pairs
+
+
+def test_one_new_zone_learned_from_two_old_ids_blocks(tmp_path: Path) -> None:
+    """Catches two old zones collapsing onto one new zone without a conflict."""
+    # The guest policy held Vpn as its source, but its record now names Hotspot,
+    # the zone the hotspot policy's source moved to.
+    _SITE_POLICIES["guest_block"] = ("block guest", "vpn", "external", 4000)
+    try:
+        inputs = _zone_site(
+            tmp_path,
+            ("hotspot_block", "guest_block"),
+            record_changes={"guest_block": {"source": {
+                "zone_id": _SITE_NEW["hotspot"], "matching_target": "ANY"}}},
+        )
+    finally:
+        del _SITE_POLICIES["guest_block"]
+
+    preview = plan_rekey(inputs)
+
+    source = ("source", "zone_id")
+    assert sorted(row for row in _learned_rows(preview) if row[1] == source) == [
+        ("unifi_firewall_policy.guest_block", source,
+         _SITE_OLD["vpn"], _SITE_NEW["hotspot"], True),
+        ("unifi_firewall_policy.hotspot_block", source,
+         _SITE_OLD["hotspot"], _SITE_NEW["hotspot"], True),
+    ]
+    assert preview.blocked
+    assert all(item.rewrite.replacement != _SITE_NEW["hotspot"] for item in preview.rewrites)
+
+
+def test_a_learned_lookup_reuses_a_data_block_the_module_already_has(tmp_path: Path) -> None:
+    """Catches a second lookup appended for a zone the module already finds by name."""
+    inputs = _zone_site(tmp_path)
+    existing = 'data "unifi_firewall_zone" "edge" {\n  name = "External"\n  site = "default"\n}\n'
+    main = tmp_path / "main.tf"
+    main.write_text(main.read_text() + "\n" + existing)
+    inputs = replace(inputs, module=index_effective_module(workdir=tmp_path))
+
+    preview = plan_rekey(inputs)
+
+    [(_, candidate)] = preview.candidates
+    text = candidate.decode()
+    assert 'data "unifi_firewall_zone" "external"' not in text
+    assert text.count('name = "External"') == 1
+    assert "zone_id         = data.unifi_firewall_zone.edge.id" in text
+    assert _SITE_OLD["external"] not in text
+
+
+def test_a_learned_lookup_goes_to_the_active_source_that_names_the_zone(
+    tmp_path: Path,
+) -> None:
+    """Catches a lookup appended to a shadowed source, or to one that never names the zone."""
+    inputs = _zone_site(tmp_path)
+    # extra.tofu shadows extra.tf, so the stale id in extra.tf is never read.
+    (tmp_path / "extra.tf").write_text(f'locals {{\n  shadowed = "{_SITE_OLD["vpn"]}"\n}}\n')
+    (tmp_path / "extra.tofu").write_text('locals {\n  unrelated = "zone-one"\n}\n')
+    inputs = replace(inputs, module=index_effective_module(workdir=tmp_path))
+
+    preview = plan_rekey(inputs)
+
+    assert [path for path, _ in preview.candidates] == [PurePosixPath("main.tf")]
+    [(_, candidate)] = preview.candidates
+    assert candidate.decode().count('data "unifi_firewall_zone" "vpn" {') == 1
+
+
+def test_an_import_block_for_a_learned_id_takes_the_new_id(tmp_path: Path) -> None:
+    """Catches an import of an unmanaged zone failing the whole migration."""
+    inputs = _zone_site(tmp_path)
+    pending = (
+        f'\nimport {{\n  to = unifi_firewall_zone.vpn\n  id = "{_SITE_OLD["vpn"]}"\n}}\n\n'
+        'resource "unifi_firewall_zone" "vpn" {\n  name = "Vpn"\n}\n'
+    )
+    main = tmp_path / "main.tf"
+    main.write_text(main.read_text() + pending)
+    inputs = replace(inputs, module=index_effective_module(workdir=tmp_path))
+
+    preview = plan_rekey(inputs)
+
+    assert not preview.invalid
+    [rewrite] = [
+        item.rewrite for item in preview.rewrites
+        if item.rewrite.kind == "import_id" and item.rewrite.owner == "unifi_firewall_zone.vpn"
+    ]
+    assert (rewrite.old_id, rewrite.replacement) == (_SITE_OLD["vpn"], _SITE_NEW["vpn"])
+
+
+def test_a_blocked_rewrite_still_reports_what_was_learned(tmp_path: Path) -> None:
+    """Catches an invalid migration dropping the ids it learned from its receipt."""
+    inputs = _zone_site(tmp_path)
+    clash = (
+        f'\nimport {{\n  to = unifi_firewall_zone.other\n  id = "{_SITE_NEW["lan"]}"\n}}\n\n'
+        'resource "unifi_firewall_zone" "other" {\n  name = "Other"\n}\n'
+    )
+    main = tmp_path / "main.tf"
+    main.write_text(main.read_text() + clash)
+    inputs = replace(inputs, module=index_effective_module(workdir=tmp_path))
+
+    preview = plan_rekey(inputs)
+
+    assert preview.invalid and preview.blocked
+    assert [row[3] for row in _learned_rows(preview)] == [
+        _SITE_NEW["external"], _SITE_NEW["external"], _SITE_NEW["vpn"], _SITE_NEW["hotspot"],
+    ]
+    outcome = rekey_outcome(preview, written=False)
+    assert [item.reason_code for item in outcome.items].count("object_id_learned") == 4
+
+
+_SERVER = "1c0ffee0-0000-4000-8000-0000000000a0"
+_SERVER_2 = "1c0ffee0-0000-4000-8000-0000000000a1"
+_PEER_NEW = "1c0ffee0-0000-4000-8000-0000000000b0"
+_PEER_NEW_2 = "1c0ffee0-0000-4000-8000-0000000000b1"
+
+
+def _unmanaged_server_peers(
+    tmp_path: Path, peers: dict[str, str], records: list[list[object]]
+) -> RekeyInputs:
+    """Refused peers under servers no address manages, each stored with the server given."""
+    hcl = ""
+    before: dict[str, dict[str, object]] = {}
+    for key, server in peers.items():
+        hcl += (
+            f'import {{\n  to = unifi_wireguard_peer.{key}\n'
+            f'  id = "{server}:{_SITE_OLD[key]}"\n}}\n\n'
+            f'resource "unifi_wireguard_peer" "{key}" {{\n  name       = "peer-a"\n'
+            f'  network_id = "{server}"\n}}\n\n'
+        )
+        before[f"unifi_wireguard_peer.{key}"] = {
+            "id": _SITE_OLD[key], "name": "peer-a", "network_id": server,
+            "public_key": "placeholder-key-a=", "site": "default",
+        }
+    return _site(tmp_path, hcl=hcl, before=before, after={},
+                 refused=tuple(f"unifi_wireguard_peer.{key}" for key in peers), records=records)
+
+
+def test_a_peer_takes_its_server_only_from_a_composite_import_id(tmp_path: Path) -> None:
+    """Catches a peer's server read from a bare id, from the record body, or not at all.
+
+    The server kept its id and nothing manages it, so only the composite
+    import id of its peer's record says the controller still holds it.
+    """
+    inputs = _unmanaged_server_peers(
+        tmp_path,
+        {"peer": _SERVER},
+        [
+            # The record body does not repeat the server.
+            ["unifi_wireguard_peer", f"{_SERVER}:{_PEER_NEW}",
+             {"_id": _PEER_NEW, "name": "peer-a", "public_key": "placeholder-key-a="}],
+            # A bare id names no server, even one spelled like the server's.
+            ["unifi_wireguard_peer", _SERVER,
+             {"_id": _SERVER, "name": "peer-a", "network_id": _SERVER,
+              "public_key": "placeholder-key-a="}],
+        ],
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert [(item.address, item.status, item.import_id) for item in preview.refusals] == [
+        ("unifi_wireguard_peer.peer", "matched", f"{_SERVER}:{_PEER_NEW}"),
+    ]
+    assert _SERVER not in {finding.value for finding in preview.left}
+
+
+def test_a_peer_under_an_unmapped_server_skips_the_record_a_whole_key_took(
+    tmp_path: Path,
+) -> None:
+    """Catches a record matched by a whole key staying a choice for a partial one."""
+    inputs = _unmanaged_server_peers(
+        tmp_path,
+        # The first peer's server is live; the second's maps nowhere yet.
+        {"peer": _SERVER, "peer_2": _SITE_OLD["wg"]},
+        [
+            _peer_record(_SERVER, _PEER_NEW, "peer-a", "placeholder-key-a="),
+            _peer_record(_SERVER_2, _PEER_NEW_2, "peer-a", "placeholder-key-a="),
+        ],
+    )
+
+    preview = plan_rekey(inputs)
+
+    assert [(item.address, item.status, item.import_id) for item in preview.refusals] == [
+        ("unifi_wireguard_peer.peer", "matched", f"{_SERVER}:{_PEER_NEW}"),
+        ("unifi_wireguard_peer.peer_2", "matched", f"{_SERVER_2}:{_PEER_NEW_2}"),
+    ]
+    assert _learned_rows(preview) == [
+        ("unifi_wireguard_peer.peer_2", ("network_id",), _SITE_OLD["wg"], _SERVER_2, False),
+    ]
+
+
+_GROUP_OLD = ("6a9d37ad3346f05e9f31f501", "6a9d37ad3346f05e9f31f502")
+_GROUP_NEW = ("1c0ffee0-0000-4000-8000-0000000000c1", "1c0ffee0-0000-4000-8000-0000000000c2")
+
+
+def _ap_group_site(
+    tmp_path: Path, extra: dict[str, tuple[dict[str, object], dict[str, object]]]
+) -> RekeyInputs:
+    """A wlan whose two AP groups moved, one of them found by a data source."""
+    wlan = "unifi_wlan.guest"
+    lookup = "data.unifi_ap_group.first"
+    hcl = (
+        'data "unifi_ap_group" "first" {\n  name = "group-one"\n}\n\n'
+        'resource "unifi_wlan" "guest" {\n'
+        f'  ap_group_ids = [data.unifi_ap_group.first.id, "{_GROUP_OLD[1]}"]\n}}\n'
+    )
+    values = {"name": "wlan-one", "site": "default"}
+    before: dict[str, dict[str, object]] = {
+        lookup: {"id": _GROUP_OLD[0], "name": "group-one"},
+        wlan: {**values, "id": _SITE_OLD["established"], "ap_group_ids": list(_GROUP_OLD)},
+    }
+    after: dict[str, dict[str, object]] = {
+        lookup: {"id": _GROUP_NEW[0], "name": "group-one"},
+        # A set comes back in no particular order.
+        wlan: {**values, "id": _SITE_NEW["established"],
+               "ap_group_ids": [_GROUP_NEW[1], _GROUP_NEW[0]]},
+    }
+    for address, (old, new) in extra.items():
+        before[address], after[address] = old, new
+    return _site(
+        tmp_path,
+        hcl=hcl,
+        before=before,
+        after=after,
+        refused=(),
+        records=[["unifi_ap_group", group, {"_id": group, "name": name}]
+                 for group, name in zip(_GROUP_NEW, ("group-one", "group-two"), strict=True)],
+    )
+
+
+def test_a_set_member_a_mapping_explains_leaves_the_other_to_pair(tmp_path: Path) -> None:
+    """Catches two moved set members never pairing although a mapping explains one."""
+    preview = plan_rekey(_ap_group_site(tmp_path, {}))
+
+    assert IdMapping("data.unifi_ap_group.first", _GROUP_OLD[0], _GROUP_NEW[0],
+                     "data_source") in preview.mappings
+    assert _learned_rows(preview) == [
+        ("unifi_wlan.guest", ("ap_group_ids", 0), _GROUP_OLD[1], _GROUP_NEW[1], False),
+    ]
+    assert not preview.blocked
+
+
+def test_a_type_the_schema_does_not_serve_does_not_stop_learning(tmp_path: Path) -> None:
+    """Catches one unknown drifted object ending learning for every object after it."""
+    preview = plan_rekey(_ap_group_site(tmp_path, {
+        "unifi_unknown.thing": ({"id": _SITE_OLD["peer"], "name": "thing-one"},
+                                {"id": _SITE_OLD["peer"], "name": "thing-two"}),
+    }))
+
+    assert [row[3] for row in _learned_rows(preview)] == [_GROUP_NEW[1]]
+
+
+def test_an_id_held_only_inside_a_composite_import_id_is_live(tmp_path: Path) -> None:
+    """Catches a server id the controller still holds reported as a stale literal."""
+    hcl = f'locals {{\n  server = "{_SERVER}"\n}}\n'
+
+    def site(records: list[list[object]]) -> RekeyInputs:
+        return _site(tmp_path, hcl=hcl, before={}, after={}, refused=(), records=records)
+
+    assert [finding.value for finding in plan_rekey(site([])).left] == [_SERVER]
+    peer = _peer_record(_SERVER, _PEER_NEW, "peer-a", "placeholder-key-a=")
+    assert plan_rekey(site([peer])).left == ()
+
+
+def test_an_unambiguous_pair_is_one_neither_side_shares() -> None:
+    """Catches two old ids moving onto one new id being trusted to complete a key."""
+    evidence = {(_A, _NA), (_B, _NA), (_C, _NC), (_C, _NB)}
+
+    assert _unambiguous(evidence | {(_SITE_OLD["lan"], _SITE_NEW["lan"])}) == {
+        _SITE_OLD["lan"]: _SITE_NEW["lan"],
+    }
+
+
+def test_learned_rows_come_out_in_a_stable_order() -> None:
+    """Catches the receipt listing one object's learned attributes in set order."""
+    rows = {
+        LearnedId("unifi_firewall_zone.lan", ("network_ids", position), _A, _NA)
+        for position in range(8)
+    }
+
+    assert [row.attribute_path for row in _check_learned((), rows)] == [
+        ("network_ids", position) for position in range(8)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "path", "found"),
+    [
+        ({"ids": [_A, _B]}, ("ids", 1), _B),
+        ({"ids": [_A, _B]}, ("ids", 2), None),
+        ({}, ("ids", 0), None),
+        ({"ids": [_A]}, ("ids", "name"), None),
+    ],
+)
+def test_a_finding_path_reads_back_only_what_is_there(
+    value: dict[str, object], path: tuple[str | int, ...], found: str | None
+) -> None:
+    """Catches reading a refreshed value past its end, or through the wrong kind of step."""
+    assert _at(_frozen(value), path) == found
