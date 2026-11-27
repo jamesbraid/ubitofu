@@ -28,7 +28,9 @@ def identities(request: dict) -> list[dict]:
             "index": index,
             "model": model,
             "mac": mac,
-            "serial": device.get("serial") or f"EMU{mac.replace(':', '').upper()}",
+            # Real hardware, and the herder since Network 11 stores serials in
+            # a varchar(12), reports the bare uppercase MAC hex.
+            "serial": device.get("serial") or mac.replace(":", "").upper(),
             "name": device.get("name") or f"emu-{model.lower()}-{index}",
             "ip": f"172.28.0.{index + 4}",
             # An unknown field: consumers must ignore what they don't know.
