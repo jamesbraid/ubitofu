@@ -92,6 +92,11 @@ READYZ_PATH = "/readyz"
 # Both darwin_arm64 and linux_amd64 are published, so local Colima runs and
 # the CI step both resolve.
 PROVIDER_SOURCE = "registry.terraform.io/jamesbraid/unifi"
-# v0.114.1 is tagged but has no release, so the registry does not list it and
-# `tofu init` cannot install it. Check the registry before moving to it.
-PROVIDER_VERSION = "0.114.0"
+# 0.116.0 is the first release that supports Network 11: it imports a UUID
+# handle, re-homes a re-keyed object, and refuses a stale id with an error. A
+# tag is not enough to move this pin; `tofu init` installs only what the
+# registry lists.
+PROVIDER_VERSION = "0.116.0"
+# The release sites ran before Network 11. The scenario that rekeys state an
+# older release wrote adopts with this one, then moves to PROVIDER_VERSION.
+PROVIDER_UPGRADE_FROM_VERSION = "0.114.0"

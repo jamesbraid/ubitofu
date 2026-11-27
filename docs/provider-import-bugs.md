@@ -101,7 +101,7 @@ To fix: treat `""` and null as the same value for `domain_name` in the Read and
 Update responses, with a plan modifier or state normalization, as the other
 Optional+Computed string attributes already do.
 
-## Bug 3: port profile `dot1x_idle_timeout` imports as null
+## Bug 3: port profile `dot1x_idle_timeout` imports as null (fixed in 0.116.0)
 
 Found 2026-11-26 against provider main `c13a53c8` (unreleased; 0.114.0 is the
 newest registry release), on UniFi OS Server 6.0.21 with both Network 10.6.109
@@ -114,9 +114,10 @@ controller:
 'unifi_port_profile.lab_port': {'actions': ['update'], 'dot1x_idle_timeout': [None, '5m0s']}
 ```
 
-`dot1x_ctrl`, declared next to it, sets a `ReadDefault` and round-trips. The
-Network 11 scenarios in `tests/controllertest/test_scenarios_uos6.py` pin this
-exact drift, so the fix fails them until the pin is removed.
+`dot1x_ctrl`, declared next to it, sets a `ReadDefault` and round-trips.
+Provider 0.116.0 reads the default back too. The Network 11 scenarios in
+`tests/controllertest/test_scenarios_uos6.py` now require adopting a site to
+plan no change at all, before the Network 11 upgrade and after it.
 
 ## Impact on the controllertest suite
 

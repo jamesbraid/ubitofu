@@ -14,6 +14,7 @@ def test_versions_are_semver():
     assert re.fullmatch(r"\d+\.\d+\.\d+", pins.UOS6_UPGRADE_FROM_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", pins.EMU_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", pins.PROVIDER_VERSION)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pins.PROVIDER_UPGRADE_FROM_VERSION)
 
 
 def test_provider_source_names_its_registry():
@@ -37,6 +38,15 @@ def test_the_upgrade_crosses_into_network_11():
     # that stays on one major would migrate nothing.
     assert pins.UOS6_UPGRADE_FROM_VERSION.split(".")[0] == "10"
     assert pins.UOS6_NETWORK_VERSION.split(".")[0] == "11"
+
+
+def test_the_provider_upgrade_moves_forward():
+    # The older-state rekey scenario adopts with the earlier release and then
+    # upgrades; a release at or past the pin would make that no upgrade at all.
+    def key(version):
+        return tuple(int(part) for part in version.split("."))
+
+    assert key(pins.PROVIDER_UPGRADE_FROM_VERSION) < key(pins.PROVIDER_VERSION)
 
 
 def test_digests_are_well_formed():

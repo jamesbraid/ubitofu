@@ -10,15 +10,12 @@ records the migrator's own old-to-new id table, which is what lets the
 scenario check that rekey mapped each object to the right UUID and not just
 to some UUID.
 
-The scenarios need provider behaviour the registry does not serve yet:
-importing a UUID handle, re-homing a re-keyed object, and the stale-id error.
-They run against a provider build named by UNIFI_TEST_PROVIDER_BUILD and skip
-without one.
+The scenarios run on the pinned provider release, the first that imports a
+UUID handle, re-homes a re-keyed object, and refuses a stale id with an error.
 
-Network 11 has no simulation mode, so devices could only come from the
-herder, and the pinned herder release writes 15-character serials that
-Network 11 cannot store. No device is seeded here until a herder release with
-12-character serials is pinned.
+Network 11 has no simulation mode, so devices can only come from the herder.
+The pinned herder release writes the 12-character serials Network 11 stores,
+but no device is seeded here yet; seeding them is a separate follow-up.
 
 `generate` fails closed on both sites, because the coverage gate finds
 controller settings and resources the provider does not model. That is the
@@ -31,7 +28,6 @@ import re
 import pytest
 
 from . import pins
-from .sandbox import needs_provider_build, use_provider_build
 from .seeder import Seeder, wireguard_key
 from .support import UOS_RUN_KWARGS, unavailable
 
@@ -51,18 +47,6 @@ _SEEDED_ADDRESSES = {
     "unifi_ap_group.lab_aps",
     "unifi_port_profile.lab_port",
     "unifi_client_qos_rate.lab_users",
-}
-
-
-# Provider main declares dot1x_idle_timeout with a schema default of 5m0s but
-# reads a port profile that never set it as null, where dot1x_ctrl next to it
-# reads its default back. So importing any such profile plans an update that
-# writes 300 seconds to the controller. Pinned exactly, so the provider fix,
-# or any other drift, fails here.
-_KNOWN_ADOPTION_DRIFT = {
-    "unifi_port_profile.lab_port": {
-        "actions": ["update"], "dot1x_idle_timeout": [None, "5m0s"],
-    },
 }
 
 
@@ -188,7 +172,7 @@ def _adopt(sbx, capsys) -> dict:
     assert _SEEDED_ADDRESSES <= appended, sorted(_SEEDED_ADDRESSES - appended)
     planned = _planned_changes(sbx)
     sbx.apply()
-    assert planned == _KNOWN_ADOPTION_DRIFT, f"applying the adopted site changed: {planned}"
+    assert planned == {}, f"applying the adopted site changed: {planned}"
     _assert_no_changes(sbx)
     return _state_ids(sbx)
 
@@ -251,6 +235,12 @@ def _plan_after_upgrade(sbx) -> tuple[set[str], list[dict], list[dict]]:
     return refused, plan.get("resource_changes", []), plan.get("resource_drift", [])
 
 
+def _provider_selected(sbx) -> str:
+    selected = json.loads(sbx.tofu("version", "-json").stdout)["provider_selections"]
+    assert set(selected) == {pins.PROVIDER_SOURCE}, selected
+    return selected[pins.PROVIDER_SOURCE]
+
+
 def test_uos6_images_declare_the_runtime_contract_the_harness_keeps():
     """The labelled contract on both pinned images is the hand-kept one.
 
@@ -270,12 +260,8 @@ def test_uos6_images_declare_the_runtime_contract_the_harness_keeps():
         assert declared == expected, image
 
 
-@needs_provider_build
-def test_fresh_network_11_site_adopts_with_uuid_ids(
-    uos6_seeded_controller, make_sandbox, tmp_path, monkeypatch, capsys
-):
+def test_fresh_network_11_site_adopts_with_uuid_ids(uos6_seeded_controller, make_sandbox, capsys):
     ctl = uos6_seeded_controller
-    use_provider_build(tmp_path, monkeypatch)
     seeder = Seeder(ctl)
     try:
         if not ctl.external:
@@ -300,14 +286,12 @@ def test_fresh_network_11_site_adopts_with_uuid_ids(
     assert {item["reason_code"] for item in outcome["items"]} == {"no_change"}, outcome
 
 
-@needs_provider_build
 def test_network_10_site_survives_the_upgrade_through_rekey(
-    uos6_upgrade_controller, make_sandbox, tmp_path, monkeypatch, capsys
+    uos6_upgrade_controller, make_sandbox, capsys
 ):
     ctl = uos6_upgrade_controller
     if not ctl.container_id:
         pytest.skip("the Network 11 upgrade runs inside the container; URL mode has none")
-    use_provider_build(tmp_path, monkeypatch)
     seeder = Seeder(ctl)
     try:
         assert _network_version(seeder, _SITE) == pins.UOS6_UPGRADE_FROM_VERSION
@@ -402,7 +386,7 @@ def test_network_10_site_survives_the_upgrade_through_rekey(
             assert step[:2] == ["tofu", "import"], step
             sbx.tofu("import", "-input=false", *step[2:])
     sbx.tofu("apply", "-refresh-only", "-auto-approve", "-input=false")
-    _assert_no_changes(sbx)
+    assert _planned_changes(sbx) == {}
 
     after = _state_ids(sbx)
     for address, old in before.items():
@@ -419,10 +403,11 @@ def test_network_10_site_survives_the_upgrade_through_rekey(
     assert code == 0, _blocking(outcome)
     # The WireGuard server's private key is write-only, so for it reconcile
     # can only say it left the secret alone.
-    assert {item["reason_code"] for item in outcome["items"]} == {
-        "no_change", "secret_suppressed"}, outcome
-    assert {item["address"] for item in outcome["items"]
-            if item["reason_code"] == "secret_suppressed"} == {"unifi_vpn_server.lab_wg"}
+    by_reason: dict[str, set[str]] = {}
+    for item in outcome["items"]:
+        by_reason.setdefault(item["reason_code"], set()).add(item["address"])
+    assert set(by_reason) == {"no_change", "secret_suppressed"}, by_reason
+    assert by_reason["secret_suppressed"] == {"unifi_vpn_server.lab_wg"}
 
 
 # The adopted object whose state this scenario ages. Network 11 re-homes a
@@ -435,10 +420,11 @@ def _age_stored_schema(sbx, address: str) -> None:
     """Store *address* under the schema version before the current one.
 
     The site this reproduces carried unifi_device at schema version 2 from
-    0.101.2 into a provider serving version 3. The pinned registry release
-    and the provider build serve the same schema versions, so nothing here
-    ages state on its own, and this does it in a controlled way instead: a
-    network is lowered from version 1 to 0. The provider's 0 -> 1 upgrader
+    0.101.2 into a provider serving version 3. The release the scenario
+    adopts with and the pinned one serve the same schema version for every
+    resource, so the upgrade between them ages nothing on its own, and this
+    does it in a controlled way instead: a network is lowered from version 1
+    to 0. The provider's 0 -> 1 upgrader
     only turns integer durations into duration strings, and leaves values
     already in the current shape alone, so the aged state is one the
     provider can still upgrade. This is the test harness writing state;
@@ -460,11 +446,10 @@ def _age_stored_schema(sbx, address: str) -> None:
     aged.unlink()
 
 
-@needs_provider_build
 def test_rekey_reads_state_an_older_provider_release_wrote(
-    uos6_upgrade_controller, make_sandbox, tmp_path, monkeypatch, capsys
+    uos6_upgrade_controller, make_sandbox, capsys
 ):
-    """Adopt with the registry release, upgrade to Network 11, then rekey on the build.
+    """Adopt with the previous release, upgrade to Network 11, then rekey on the pin.
 
     An operator moves to the provider release that supports Network 11 and
     runs rekey before anything else, so state still holds what the older
@@ -475,7 +460,6 @@ def test_rekey_reads_state_an_older_provider_release_wrote(
     ctl = uos6_upgrade_controller
     if not ctl.container_id:
         pytest.skip("the Network 11 upgrade runs inside the container; URL mode has none")
-    monkeypatch.delenv("TF_CLI_CONFIG_FILE", raising=False)
     seeder = Seeder(ctl)
     try:
         assert _network_version(seeder, _SITE) == pins.UOS6_UPGRADE_FROM_VERSION
@@ -483,11 +467,11 @@ def test_rekey_reads_state_an_older_provider_release_wrote(
     finally:
         seeder.close()
     sbx = make_sandbox(ctl, _SITE)
-    sbx.init()
+    pinned = sbx.provider_version
+    sbx.use_provider_version(pins.PROVIDER_UPGRADE_FROM_VERSION)
 
-    # On 10.6, with the registry release the providers file pins.
-    selected = json.loads(sbx.tofu("version", "-json").stdout)["provider_selections"]
-    assert selected == {pins.PROVIDER_SOURCE: pins.PROVIDER_VERSION}, selected
+    # On 10.6, with the release the site ran before Network 11.
+    assert _provider_selected(sbx) == pins.PROVIDER_UPGRADE_FROM_VERSION
     code, outcome = _ubitofu(sbx, capsys, "reconcile")
     assert code == 0, _blocking(outcome)
     sbx.apply()
@@ -501,7 +485,8 @@ def test_rekey_reads_state_an_older_provider_release_wrote(
     assert code == 0, raw
     migrated = {row["source"]: row["target"] for row in json.loads(raw)}
 
-    sbx.switch_to_provider_build(tmp_path, monkeypatch)
+    sbx.use_provider_version(pinned)
+    assert _provider_selected(sbx) == pinned
     # What rekey used to read state through, failing as it did on the site.
     shown = sbx.tofu_result("show", "-json")
     assert shown.returncode == 1, shown.stdout[-3000:]

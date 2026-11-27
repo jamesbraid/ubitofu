@@ -14,8 +14,6 @@ import json
 
 import pytest
 
-from ubitofu.errors import TofuExecutionError
-
 from .adopt import adopt_fleet, devices_by_mac
 from .readiness import login_client
 
@@ -44,15 +42,6 @@ def test_herded_devices_adopt_and_reach_connected(sim_fleet):
         )
 
 
-# Provider 0.114 imports unifi_device through its generic "site:id" or "id"
-# handle, so a MAC, which is how a device is imported and what 0.101.2
-# accepted, fails as "Invalid Import ID" before any controller call. Strict, so
-# the provider fix flips this back on.
-@pytest.mark.xfail(
-    strict=True,
-    raises=TofuExecutionError,
-    reason="provider 0.114 rejects a MAC as a unifi_device import id",
-)
 def test_herded_devices_reach_the_fail_closed_generation_snapshot(
     adopted_sim_fleet, make_sandbox
 ):
@@ -90,7 +79,7 @@ def test_reconcile_reads_every_unmanaged_object_through_the_provider(
     # Reconcile reads each object nothing manages yet through a provider
     # import. An import the provider refuses fails the whole plan without
     # saying which import it was, so one refused device must not cost the rest
-    # of the site its read. Provider 0.114 refuses every device by MAC.
+    # of the site its read. Provider 0.114 refused every device by MAC.
     controller, devices = adopted_sim_fleet
     sbx = make_sandbox(controller, controller.site)
     (sbx.workdir / "main.tf").write_text(

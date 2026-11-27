@@ -11,8 +11,6 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
-
 from .pins import PROVIDER_SOURCE, PROVIDER_VERSION
 from .support import RunningController
 
@@ -58,6 +56,7 @@ class Sandbox:
             "provider_source": os.environ.get("UNIFI_TEST_PROVIDER_SOURCE", PROVIDER_SOURCE),
             "provider_version": os.environ.get("UNIFI_TEST_PROVIDER_VERSION", PROVIDER_VERSION),
         }
+        self.provider_version = provider["provider_version"]
         self.config_path = workdir / "config.toml"
         if controller.api_key:
             # A UniFi OS console: ubitofu's production dialect, keyed.
@@ -100,12 +99,17 @@ class Sandbox:
     def init(self) -> None:
         self.tofu("init", "-input=false")
 
-    def switch_to_provider_build(self, tmp_path: Path, monkeypatch) -> None:
-        """Move an initialised workdir onto the provider build, as upgrading
-        the provider does. Both this sandbox's tofu and the tofu ubitofu
-        starts pick it up."""
-        use_provider_build(tmp_path, monkeypatch)
-        self._env["TF_CLI_CONFIG_FILE"] = os.environ["TF_CLI_CONFIG_FILE"]
+    def use_provider_version(self, version: str) -> None:
+        """Move the workdir onto another provider release the way an operator
+        upgrades one: change the version constraint, then `tofu init -upgrade`.
+        State is left as the previous release wrote it."""
+        providers = self.workdir / "providers.tf"
+        current = f'version = "{self.provider_version}"'
+        text = providers.read_text()
+        assert text.count(current) == 1, text
+        providers.write_text(text.replace(current, f'version = "{version}"'))
+        self.tofu("init", "-input=false", "-upgrade")
+        self.provider_version = version
 
     def apply(self) -> None:
         self.tofu("apply", "-auto-approve", "-input=false")
@@ -141,59 +145,6 @@ class Sandbox:
                 )
             finally:
                 controller.close()
-
-
-#: Names a provider binary built from source, for scenarios that need a
-#: provider fix the registry does not serve yet. Unset, they skip.
-PROVIDER_BUILD_ENV = "UNIFI_TEST_PROVIDER_BUILD"
-
-_DEV_OVERRIDES_TFRC = """\
-provider_installation {{
-  dev_overrides {{
-    "{provider_source}" = "{directory}"
-  }}
-  direct {{}}
-}}
-"""
-
-
-_NO_PROVIDER_BUILD = (
-    f"{PROVIDER_BUILD_ENV} is unset; this scenario needs a provider built from "
-    f"source until the registry serves a release past {PROVIDER_VERSION}"
-)
-# A plain skip, not unavailable(): no flavor is missing. The scenario waits on
-# a provider release, and a required run must not fail on it. Marking the test
-# skips it before its controller boots; use_provider_build checks again.
-needs_provider_build = pytest.mark.skipif(
-    not os.environ.get(PROVIDER_BUILD_ENV, "").strip(), reason=_NO_PROVIDER_BUILD
-)
-
-
-def use_provider_build(tmp_path: Path, monkeypatch) -> Path:
-    """Point OpenTofu at the provider build named by PROVIDER_BUILD_ENV.
-
-    The value is the built terraform-provider-unifi binary or the directory
-    holding it. OpenTofu's dev_overrides is the only way to run an unreleased
-    provider without a registry: it skips the version constraint and the
-    lock file for that one provider. The CLI config goes into the environment,
-    so every tofu that ubitofu starts sees it too. Returns the directory.
-    """
-    named = os.environ.get(PROVIDER_BUILD_ENV, "").strip()
-    if not named:
-        pytest.skip(_NO_PROVIDER_BUILD)
-    build = Path(named).expanduser().resolve()
-    directory = build.parent if build.is_file() else build
-    if not (directory / "terraform-provider-unifi").is_file():
-        raise FileNotFoundError(
-            f"{PROVIDER_BUILD_ENV}={named!r} holds no terraform-provider-unifi binary"
-        )
-    tfrc = tmp_path / "dev-provider.tfrc"
-    tfrc.write_text(_DEV_OVERRIDES_TFRC.format(
-        provider_source=os.environ.get("UNIFI_TEST_PROVIDER_SOURCE", PROVIDER_SOURCE),
-        directory=directory,
-    ))
-    monkeypatch.setenv("TF_CLI_CONFIG_FILE", str(tfrc))
-    return directory
 
 
 _NATIVE_PROVIDERS_TF = """\
