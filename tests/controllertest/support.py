@@ -7,6 +7,7 @@ skip locally; with UNIFI_TEST_REQUIRE set (CI always sets it) the same
 condition is a hard failure — no skip may satisfy a required check.
 """
 import ipaddress
+import json
 import os
 import sys
 import urllib.parse
@@ -52,6 +53,11 @@ class Flavor:
     # key_env (URL mode). Empty for flavors that mint no key.
     api_key_file: str = ""
     key_env: str = ""    # UNIFI_TEST_<FLAVOR>_KEY, for URL mode
+    # The image publishes its own runtime contract as an OCI label (see
+    # RUNTIME_LABEL). When set, container mode boots with that contract
+    # instead of run kwargs handed in by the fixture, so the harness cannot
+    # drift from the image it runs.
+    runtime_from_label: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +81,9 @@ class RunningController:
     # Seeded UOS only: the baked X-API-KEY for the production unifi-os dialect.
     # Empty when the flavor mints none, or URL mode left key_env unset.
     api_key: str = ""
+    # Container mode only: the docker container id, for scenarios that have to
+    # act inside the controller (the Network 11 upgrade). Empty in URL mode.
+    container_id: str = ""
 
 
 def inform_url(ip: str, port: int) -> str:
@@ -192,6 +201,79 @@ UOS = Flavor(
     # unaffected — that's real nginx-terminated TLS.
     scheme="http",
 )
+
+# UniFi OS Server 6 on Network 11. Both boot like UOS_SEEDED: 443 native with
+# a baked key, behind the image healthcheck. They take their runtime contract
+# from the image label rather than UOS_RUN_KWARGS.
+UOS6_SEEDED = Flavor(
+    name="uos6-seeded", image=pins.UOS6_SEEDED_IMAGE,
+    url_env="UNIFI_TEST_UOS6_SEEDED_URL", image_env="UNIFI_TEST_UOS6_SEEDED_IMAGE",
+    username="admin", password="admin",
+    port=443, boot_timeout_s=900,
+    ready_env="UNIFI_TEST_UOS6_SEEDED_READY",
+    api_key_file="/unifi/api-key", key_env="UNIFI_TEST_UOS6_SEEDED_KEY",
+    runtime_from_label=True,
+)
+# Seeded on Network 10.6 with 11 staged, for the re-key. The upgrade runs
+# inside the container, so this flavor has no URL mode worth having: a
+# scenario needs container_id and skips without it.
+UOS6_UPGRADE = Flavor(
+    name="uos6-upgrade", image=pins.UOS6_UPGRADE_IMAGE,
+    url_env="UNIFI_TEST_UOS6_UPGRADE_URL", image_env="UNIFI_TEST_UOS6_UPGRADE_IMAGE",
+    username="admin", password="admin",
+    port=443, boot_timeout_s=900,
+    ready_env="UNIFI_TEST_UOS6_UPGRADE_READY",
+    api_key_file="/unifi/api-key", key_env="UNIFI_TEST_UOS6_UPGRADE_KEY",
+    runtime_from_label=True,
+)
+
+#: The OCI label unifi-containers images carry their runtime contract in.
+RUNTIME_LABEL = "org.unifi-containers.runtime"
+
+
+def runtime_kwargs_from_label(raw: str) -> dict:
+    """Translate the image's runtime label into run kwargs.
+
+    The label is JSON, schema 1. Its keys are docker's own create options
+    except for three shapes: volumes is a {host: {bind, mode}} map where
+    testcontainers takes (host, container, mode) tuples, stop_signal is
+    passed through as is, and data_volume names the path the image already
+    declares as a VOLUME, so docker gives it an anonymous volume that
+    testcontainers removes with the container. An unknown schema or key is
+    refused: a contract this cannot read must not boot half applied.
+    """
+    contract = json.loads(raw)
+    if not isinstance(contract, dict) or contract.get("schema") != 1:
+        raise ValueError(f"{RUNTIME_LABEL}: unsupported schema in {raw!r}")
+    known = {"schema", "cap_drop", "cap_add", "security_opt", "cgroupns", "volumes",
+             "tmpfs", "data_volume", "stop_signal"}
+    unknown = sorted(set(contract) - known)
+    if unknown:
+        raise ValueError(f"{RUNTIME_LABEL}: unknown keys {unknown}")
+    kwargs: dict = {key: contract[key] for key in
+                    ("cgroupns", "cap_drop", "cap_add", "security_opt", "tmpfs",
+                     "stop_signal") if key in contract}
+    if "volumes" in contract:
+        kwargs["volumes"] = [(host, mount["bind"], mount["mode"])
+                             for host, mount in contract["volumes"].items()]
+    return kwargs
+
+
+def _label_run_kwargs(image: str) -> dict:
+    """The runtime contract the image itself declares, pulling it if needed."""
+    from docker.errors import ImageNotFound
+    from testcontainers.core.docker_client import DockerClient
+
+    client = DockerClient().client
+    try:
+        held = client.images.get(image)
+    except ImageNotFound:
+        held = client.images.pull(image)
+    raw = (held.labels or {}).get(RUNTIME_LABEL)
+    if not raw:
+        raise ReadinessError(f"{image} carries no {RUNTIME_LABEL} label")
+    return runtime_kwargs_from_label(raw)
+
 
 # The documented UOS runtime contract (systemd PID 1): cap list — no
 # privileged mode — host cgroupns with /sys/fs/cgroup rw, tmpfs set.
@@ -403,6 +485,8 @@ def boot_flavor(flavor: Flavor, run_kwargs: dict | None = None) -> Iterator[Runn
     from testcontainers.core.wait_strategies import HealthcheckWaitStrategy
 
     image = os.environ.get(flavor.image_env, flavor.image)
+    if flavor.runtime_from_label:
+        run_kwargs = _label_run_kwargs(image)
     kwargs, tmpfs = _split_tmpfs(run_kwargs or {})
     kwargs, environment = _split_environment(kwargs)
     container = DockerContainer(image, **kwargs)
@@ -473,7 +557,8 @@ def boot_flavor(flavor: Flavor, run_kwargs: dict | None = None) -> Iterator[Runn
         api_key = _read_api_key(container, flavor.api_key_file) if flavor.api_key_file else ""
         yield RunningController(base_url, flavor.username, flavor.password,
                                 site="default", external=False, native_url=native_url,
-                                network=network.name, inform_url=inform, api_key=api_key)
+                                network=network.name, inform_url=inform, api_key=api_key,
+                                container_id=wrapped.id)
     finally:
         if os.environ.get("UNIFI_TEST_KEEP"):
             _report_keep(flavor, base_url)

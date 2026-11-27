@@ -16,6 +16,7 @@ from .support import (
     _split_tmpfs,
     check_inform_url,
     inform_url,
+    runtime_kwargs_from_label,
 )
 
 
@@ -201,6 +202,39 @@ def test_the_uos_contract_mounts_survive_the_split():
         "/run": "exec", "/run/lock": "", "/tmp": "exec",
         "/var/lib/journal": "", "/var/opt/unifi/tmp": "size=64m",
     }
+
+
+# The runtime label as the UOS 6.0.21 images publish it. The live check
+# against the pinned images is test_scenarios_uos6.py; this pins how the
+# label is read.
+_UOS6_RUNTIME_LABEL = (
+    '{"schema":1,"cap_drop":["ALL"],"cap_add":["SYS_ADMIN","NET_ADMIN","NET_RAW",'
+    '"NET_BIND_SERVICE","DAC_OVERRIDE","DAC_READ_SEARCH","FOWNER","CHOWN","SETUID",'
+    '"SETGID","KILL","SYS_CHROOT","SYS_PTRACE","SYS_RESOURCE","AUDIT_WRITE","MKNOD",'
+    '"SETPCAP"],"security_opt":["apparmor=unconfined"],"cgroupns":"host",'
+    '"volumes":{"/sys/fs/cgroup":{"bind":"/sys/fs/cgroup","mode":"rw"}},'
+    '"tmpfs":{"/run":"exec","/run/lock":"","/tmp":"exec","/var/lib/journal":"",'
+    '"/var/opt/unifi/tmp":"size=64m"},"data_volume":"/unifi","stop_signal":"SIGRTMIN+3"}'
+)
+
+
+def test_the_runtime_label_reads_as_the_hand_kept_contract():
+    # The two may differ only where the label adds the stop signal and leaves
+    # container= to the image's own Env.
+    kwargs = runtime_kwargs_from_label(_UOS6_RUNTIME_LABEL)
+    assert kwargs.pop("stop_signal") == "SIGRTMIN+3"
+    assert kwargs == {k: v for k, v in UOS_RUN_KWARGS.items() if k != "environment"}
+
+
+@pytest.mark.parametrize("raw", [
+    '{"schema":2,"cap_drop":["ALL"]}',
+    '{"cap_drop":["ALL"]}',
+    '{"schema":1,"devices":["/dev/net/tun"]}',
+])
+def test_a_runtime_label_this_cannot_read_is_refused(raw):
+    # Booting with half a contract fails somewhere far from the cause.
+    with pytest.raises(ValueError, match="org.unifi-containers.runtime"):
+        runtime_kwargs_from_label(raw)
 
 
 def test_a_flavor_with_no_tmpfs_is_unchanged():

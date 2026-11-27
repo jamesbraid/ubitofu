@@ -52,6 +52,30 @@ UOS_SEEDED_IMAGE = (
     f"ghcr.io/jamesbraid/unifi-os-server:{UOS_VERSION}-seeded@{UOS_SEEDED_DIGEST}"
 )
 
+# UniFi OS Server 6, the Network 11 line. Its own version pin: UOS 6 is a
+# release candidate bundling a different Network major, so it moves
+# independently of the UOS 5 pin above. The `rc-` tags are what
+# unifi-containers publishes for a release candidate; like every other tag
+# here they are pinned by digest.
+UOS6_VERSION = "6.0.21"
+UOS6_BUILD = "6.0.21-1"  # rev fcbcd0f
+# The Network app each UOS 6 image runs. -rc-seeded boots straight onto
+# Network 11; -rc-upgrade boots onto the 10.6 release with 11 staged beside
+# it, because Network 11 re-keys object ids only when it migrates an existing
+# 10.x database, which a fresh install never shows.
+UOS6_NETWORK_VERSION = "11.0.104"
+UOS6_UPGRADE_FROM_VERSION = "10.6.109"
+
+UOS6_SEEDED_DIGEST = "sha256:7311cdf67992168d9d5352ec423e9d5fe4306dba1ae1395ea6ff3e5283d07891"
+UOS6_UPGRADE_DIGEST = "sha256:e0d654faec6f8c3da44c7cd509d0f9096070ff8cca98e17d1af2eaadd1b3e9a6"
+
+UOS6_SEEDED_IMAGE = (
+    f"ghcr.io/jamesbraid/unifi-os-server:{UOS6_VERSION}-rc-seeded@{UOS6_SEEDED_DIGEST}"
+)
+UOS6_UPGRADE_IMAGE = (
+    f"ghcr.io/jamesbraid/unifi-os-server:{UOS6_VERSION}-rc-upgrade@{UOS6_UPGRADE_DIGEST}"
+)
+
 #: Port the images serve their readiness verdict on: GET /readyz, 200 once
 #: ready and 503 until then. Same probe the healthcheck runs, reachable by a
 #: caller that did not start the container and so cannot read docker's verdict.

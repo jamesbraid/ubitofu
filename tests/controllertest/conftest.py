@@ -7,7 +7,16 @@ import pytest
 from .adopt import adopt_fleet
 from .herder import run_fleet
 from .sandbox import Sandbox
-from .support import SEEDED, SIM, UOS, UOS_RUN_KWARGS, UOS_SEEDED, boot_flavor
+from .support import (
+    SEEDED,
+    SIM,
+    UOS,
+    UOS6_SEEDED,
+    UOS6_UPGRADE,
+    UOS_RUN_KWARGS,
+    UOS_SEEDED,
+    boot_flavor,
+)
 
 # The fleet the herder is asked for. Only `model` is given: everything else
 # — MAC, serial, name, address — is the herder's to allocate and report back,
@@ -40,6 +49,22 @@ def uos_seeded_controller():
     """Owner-seeded UOS on 443 native, carrying a baked X-API-KEY
     (RunningController.api_key)."""
     yield from boot_flavor(UOS_SEEDED, run_kwargs=UOS_RUN_KWARGS)
+
+
+@pytest.fixture(scope="session")
+def uos6_seeded_controller():
+    """UniFi OS Server 6 on a fresh Network 11, keyed like uos_seeded."""
+    yield from boot_flavor(UOS6_SEEDED)
+
+
+@pytest.fixture
+def uos6_upgrade_controller():
+    """UniFi OS Server 6 on Network 10.6, with 11 staged for an upgrade.
+
+    Function scoped: the scenario upgrades it, and no other test may see a
+    controller that has already been through the migration.
+    """
+    yield from boot_flavor(UOS6_UPGRADE)
 
 
 @pytest.fixture(scope="session")

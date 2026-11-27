@@ -76,6 +76,20 @@ The controller contract uses flavor-specific environment variables such as
 `tests/controllertest` for the accepted flavor names and required credentials.
 Unavailable scenarios are unrun, not counted as passing evidence.
 
+The Network 11 scenarios run on UniFi OS Server 6. One adopts a fresh Network
+11 site. The other adopts a Network 10.6 site, upgrades the controller in
+place, and follows the id re-key with `ubitofu rekey`, checking every mapping
+against the controller's own migration table. Both boot with the runtime
+contract the image declares in its `org.unifi-containers.runtime` label. They
+need provider behaviour no registry release has yet, so they run only when
+`UNIFI_TEST_PROVIDER_BUILD` names a provider binary built from source, and
+skip otherwise:
+
+```console
+UNIFI_TEST_PROVIDER_BUILD=/path/to/terraform-provider-unifi \
+  .venv/bin/python -m pytest -m uos tests/controllertest/test_scenarios_uos6.py
+```
+
 Use `UNIFI_TEST_SEEDED_URL` with real hardware only on a trusted, isolated test
 network. The test harness disables TLS certificate verification and may send
 administrator credentials to that URL. Production ubitofu still verifies TLS

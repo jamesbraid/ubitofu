@@ -21,7 +21,15 @@ class SeedError(Exception):
 
 class Seeder:
     def __init__(self, ctl: RunningController) -> None:
-        self._client: httpx.Client = login_client(ctl.base_url, ctl.username, ctl.password)
+        if ctl.api_key:
+            # UniFi OS: the Network API sits under /proxy/network on 443 and
+            # takes the baked key, so every path below works unchanged.
+            self._client: httpx.Client = httpx.Client(
+                base_url=f"{ctl.base_url}/proxy/network", verify=False, timeout=30.0,
+                headers={"X-API-KEY": ctl.api_key},
+            )
+        else:
+            self._client = login_client(ctl.base_url, ctl.username, ctl.password)
 
     def close(self) -> None:
         self._client.close()
@@ -101,6 +109,82 @@ class Seeder:
         })
         if not data:
             raise SeedError("create_port_profile: empty data")
+        return data[0]
+
+    def _v2(self, method: str, path: str, body: object = None) -> Any:
+        """Call a v2 endpoint, which answers with a bare value, no envelope."""
+        resp = self._client.request(method, path, json=body)
+        if resp.status_code >= 400:
+            raise SeedError(f"{method} {path}: HTTP {resp.status_code}: {resp.text[:300]}")
+        if not resp.content:
+            return None
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise SeedError(
+                f"{method} {path}: non-JSON HTTP {resp.status_code}: {resp.text[:200]}"
+            ) from exc
+
+    # --- zone-based firewall (v2) -------------------------------------------
+    def migrate_to_zone_firewall(self, site: str) -> list[dict]:
+        """Switch the site to the zone-based firewall and return its zones.
+
+        A site with no gateway starts on the legacy firewall, where zones and
+        policies cannot be written: a zone POST answers 404
+        api.err.CouldNotFindHotspotFirewallZone, yet leaves a half-made zone
+        behind. The migration seeds the built-in zones synchronously, so an
+        empty list afterwards means it did not take.
+        """
+        self._v2("POST", f"/v2/api/site/{site}/firewall/migrate", None)
+        zones = self.list_zones(site)
+        if not zones:
+            raise SeedError("zone firewall migration answered 2xx but seeded no zones")
+        return zones
+
+    def list_zones(self, site: str) -> list[dict]:
+        return list(self._v2("GET", f"/v2/api/site/{site}/firewall/zone"))
+
+    def create_zone(self, site: str, name: str, *, network_ids: list[str]) -> dict:
+        return dict(self._v2("POST", f"/v2/api/site/{site}/firewall/zone",
+                             {"name": name, "network_ids": network_ids}))
+
+    def create_firewall_policy(self, site: str, name: str, *, source_zone_id: str,
+                               destination_zone_id: str) -> dict:
+        """A block-everything policy from one zone to another."""
+        def endpoint(zone_id: str) -> dict:
+            return {"zone_id": zone_id, "matching_target": "ANY",
+                    "port_matching_type": "ANY", "match_opposite_ports": False}
+
+        return dict(self._v2("POST", f"/v2/api/site/{site}/firewall-policies", {
+            "name": name, "action": "BLOCK", "enabled": True, "ip_version": "BOTH",
+            "protocol": "all", "logging": False, "create_allow_respond": False,
+            "connection_state_type": "ALL", "connection_states": [],
+            "match_ip_sec": False, "match_opposite_protocol": False,
+            "icmp_typename": "ANY", "icmp_v6_typename": "ANY",
+            "schedule": {"mode": "ALWAYS"},
+            "source": endpoint(source_zone_id),
+            "destination": endpoint(destination_zone_id),
+        }))
+
+    # --- DNS records, AP groups (v2) -----------------------------------------
+    def create_dns_record(self, site: str, key: str, *, record_type: str,
+                          value: str) -> dict:
+        return dict(self._v2("POST", f"/v2/api/site/{site}/static-dns", {
+            "key": key, "record_type": record_type, "value": value, "enabled": True,
+        }))
+
+    def create_ap_group(self, site: str, name: str) -> dict:
+        return dict(self._v2("POST", f"/v2/api/site/{site}/apgroups",
+                             {"name": name, "device_macs": []}))
+
+    # --- user groups --------------------------------------------------------
+    def create_user_group(self, site: str, name: str, *, down_kbps: int,
+                          up_kbps: int) -> dict:
+        data = self._call("POST", f"/api/s/{site}/rest/usergroup", {
+            "name": name, "qos_rate_max_down": down_kbps, "qos_rate_max_up": up_kbps,
+        })
+        if not data:
+            raise SeedError("create_user_group: empty data")
         return data[0]
 
     # --- power supervisors (v2) --------------------------------------------

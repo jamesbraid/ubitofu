@@ -11,6 +11,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from .pins import PROVIDER_SOURCE, PROVIDER_VERSION
 from .support import RunningController
 
@@ -49,27 +51,46 @@ class Sandbox:
     def __init__(self, workdir: Path, controller: RunningController, site: str,
                  plugin_cache: Path, monkeypatch) -> None:
         self.workdir = workdir
-        password_var = f"UNIFI_TEST_PASSWORD_{re.sub(r'[^A-Za-z0-9]', '_', site).upper()}"
-        monkeypatch.setenv(password_var, controller.password)
+        suffix = re.sub(r"[^A-Za-z0-9]", "_", site).upper()
         self._env = {**os.environ, "TF_PLUGIN_CACHE_DIR": str(plugin_cache)}
         workdir.mkdir(parents=True, exist_ok=True)
+        provider = {
+            "provider_source": os.environ.get("UNIFI_TEST_PROVIDER_SOURCE", PROVIDER_SOURCE),
+            "provider_version": os.environ.get("UNIFI_TEST_PROVIDER_VERSION", PROVIDER_VERSION),
+        }
+        self.config_path = workdir / "config.toml"
+        if controller.api_key:
+            # A UniFi OS console: ubitofu's production dialect, keyed.
+            key_var = f"UNIFI_TEST_KEY_{suffix}"
+            monkeypatch.setenv(key_var, controller.api_key)
+            (workdir / "providers.tf").write_text(_NATIVE_PROVIDERS_TF.format(
+                api_url=controller.base_url, api_key=controller.api_key, site=site,
+                **provider,
+            ))
+            self.config_path.write_text(_NATIVE_CONFIG_TOML.format(
+                api_url=controller.base_url, site=site, key_var=key_var, workdir=workdir))
+            return
+        password_var = f"UNIFI_TEST_PASSWORD_{suffix}"
+        monkeypatch.setenv(password_var, controller.password)
         (workdir / "providers.tf").write_text(_PROVIDERS_TF.format(
             api_url=controller.base_url, username=controller.username,
-            password=controller.password, site=site,
-            provider_source=os.environ.get("UNIFI_TEST_PROVIDER_SOURCE", PROVIDER_SOURCE),
-            provider_version=os.environ.get("UNIFI_TEST_PROVIDER_VERSION", PROVIDER_VERSION),
+            password=controller.password, site=site, **provider,
         ))
-        self.config_path = workdir / "config.toml"
         self.config_path.write_text(_CONFIG_TOML.format(
             api_url=controller.base_url, username=controller.username,
             site=site, workdir=workdir, password_var=password_var,
         ))
 
-    def tofu(self, *args: str) -> subprocess.CompletedProcess[str]:
-        proc = subprocess.run(
+    def tofu_result(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """Run tofu and hand back whatever it did, for a scenario that expects
+        it to fail or reads -detailed-exitcode."""
+        return subprocess.run(
             ["tofu", *args], cwd=str(self.workdir), env=self._env,
             capture_output=True, text=True,
         )
+
+    def tofu(self, *args: str) -> subprocess.CompletedProcess[str]:
+        proc = self.tofu_result(*args)
         if proc.returncode != 0:
             raise RuntimeError(
                 f"tofu {' '.join(args)} exited {proc.returncode}:\n{proc.stderr}"
@@ -113,6 +134,59 @@ class Sandbox:
                 )
             finally:
                 controller.close()
+
+
+#: Names a provider binary built from source, for scenarios that need a
+#: provider fix the registry does not serve yet. Unset, they skip.
+PROVIDER_BUILD_ENV = "UNIFI_TEST_PROVIDER_BUILD"
+
+_DEV_OVERRIDES_TFRC = """\
+provider_installation {{
+  dev_overrides {{
+    "{provider_source}" = "{directory}"
+  }}
+  direct {{}}
+}}
+"""
+
+
+_NO_PROVIDER_BUILD = (
+    f"{PROVIDER_BUILD_ENV} is unset; this scenario needs a provider built from "
+    f"source until the registry serves a release past {PROVIDER_VERSION}"
+)
+# A plain skip, not unavailable(): no flavor is missing. The scenario waits on
+# a provider release, and a required run must not fail on it. Marking the test
+# skips it before its controller boots; use_provider_build checks again.
+needs_provider_build = pytest.mark.skipif(
+    not os.environ.get(PROVIDER_BUILD_ENV, "").strip(), reason=_NO_PROVIDER_BUILD
+)
+
+
+def use_provider_build(tmp_path: Path, monkeypatch) -> Path:
+    """Point OpenTofu at the provider build named by PROVIDER_BUILD_ENV.
+
+    The value is the built terraform-provider-unifi binary or the directory
+    holding it. OpenTofu's dev_overrides is the only way to run an unreleased
+    provider without a registry: it skips the version constraint and the
+    lock file for that one provider. The CLI config goes into the environment,
+    so every tofu that ubitofu starts sees it too. Returns the directory.
+    """
+    named = os.environ.get(PROVIDER_BUILD_ENV, "").strip()
+    if not named:
+        pytest.skip(_NO_PROVIDER_BUILD)
+    build = Path(named).expanduser().resolve()
+    directory = build.parent if build.is_file() else build
+    if not (directory / "terraform-provider-unifi").is_file():
+        raise FileNotFoundError(
+            f"{PROVIDER_BUILD_ENV}={named!r} holds no terraform-provider-unifi binary"
+        )
+    tfrc = tmp_path / "dev-provider.tfrc"
+    tfrc.write_text(_DEV_OVERRIDES_TFRC.format(
+        provider_source=os.environ.get("UNIFI_TEST_PROVIDER_SOURCE", PROVIDER_SOURCE),
+        directory=directory,
+    ))
+    monkeypatch.setenv("TF_CLI_CONFIG_FILE", str(tfrc))
+    return directory
 
 
 _NATIVE_PROVIDERS_TF = """\

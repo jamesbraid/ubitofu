@@ -9,6 +9,9 @@ from . import pins
 def test_versions_are_semver():
     assert re.fullmatch(r"\d+\.\d+\.\d+", pins.NETWORK_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", pins.UOS_VERSION)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pins.UOS6_VERSION)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pins.UOS6_NETWORK_VERSION)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pins.UOS6_UPGRADE_FROM_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", pins.EMU_VERSION)
     assert re.fullmatch(r"\d+\.\d+\.\d+", pins.PROVIDER_VERSION)
 
@@ -26,6 +29,14 @@ def test_builds_belong_to_their_version():
     # version pin would name an image nothing else here refers to.
     assert re.fullmatch(rf"{re.escape(pins.NETWORK_VERSION)}-\d+", pins.NETWORK_BUILD)
     assert re.fullmatch(rf"{re.escape(pins.UOS_VERSION)}-\d+", pins.UOS_BUILD)
+    assert re.fullmatch(rf"{re.escape(pins.UOS6_VERSION)}-\d+", pins.UOS6_BUILD)
+
+
+def test_the_upgrade_crosses_into_network_11():
+    # The -rc-upgrade image exists to show the 10.x-to-11 re-key; an upgrade
+    # that stays on one major would migrate nothing.
+    assert pins.UOS6_UPGRADE_FROM_VERSION.split(".")[0] == "10"
+    assert pins.UOS6_NETWORK_VERSION.split(".")[0] == "11"
 
 
 def test_digests_are_well_formed():
@@ -34,6 +45,8 @@ def test_digests_are_well_formed():
         ("SIM_DIGEST", pins.SIM_DIGEST),
         ("UOS_DIGEST", pins.UOS_DIGEST),
         ("UOS_SEEDED_DIGEST", pins.UOS_SEEDED_DIGEST),
+        ("UOS6_SEEDED_DIGEST", pins.UOS6_SEEDED_DIGEST),
+        ("UOS6_UPGRADE_DIGEST", pins.UOS6_UPGRADE_DIGEST),
     ):
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest), f"{name}={digest!r}"
 
@@ -48,6 +61,8 @@ def test_images_are_digest_pinned():
         ("SIM_IMAGE", pins.SIM_IMAGE, pins.SIM_DIGEST),
         ("UOS_IMAGE", pins.UOS_IMAGE, pins.UOS_DIGEST),
         ("UOS_SEEDED_IMAGE", pins.UOS_SEEDED_IMAGE, pins.UOS_SEEDED_DIGEST),
+        ("UOS6_SEEDED_IMAGE", pins.UOS6_SEEDED_IMAGE, pins.UOS6_SEEDED_DIGEST),
+        ("UOS6_UPGRADE_IMAGE", pins.UOS6_UPGRADE_IMAGE, pins.UOS6_UPGRADE_DIGEST),
     ):
         assert image.endswith(f"@{digest}"), f"{name} is not digest-pinned: {image}"
 
@@ -56,9 +71,10 @@ def test_no_image_uses_a_sliding_tag():
     # `latest` / `sim` / `seeded` follow the highest stable upstream version,
     # which is no longer the one pinned here — using one would jump the
     # controller version behind what looks like a variant selector.
-    for image in (pins.SEEDED_IMAGE, pins.SIM_IMAGE, pins.UOS_IMAGE, pins.UOS_SEEDED_IMAGE):
+    for image in (pins.SEEDED_IMAGE, pins.SIM_IMAGE, pins.UOS_IMAGE, pins.UOS_SEEDED_IMAGE,
+                  pins.UOS6_SEEDED_IMAGE, pins.UOS6_UPGRADE_IMAGE):
         tag = image.split("@", 1)[0].rsplit(":", 1)[1]
-        assert tag not in ("latest", "sim", "seeded"), image
+        assert tag not in ("latest", "sim", "seeded", "rc-seeded", "rc-upgrade"), image
 
 
 def test_images_derive_from_pins():
@@ -72,6 +88,12 @@ def test_images_derive_from_pins():
     assert pins.EMU_SYNTHETIC_IMAGE == f"ghcr.io/jamesbraid/unifi-emu:{pins.EMU_VERSION}"
     assert pins.UOS_SEEDED_IMAGE == (
         f"{uos}:{pins.UOS_VERSION}-seeded@{pins.UOS_SEEDED_DIGEST}"
+    )
+    assert pins.UOS6_SEEDED_IMAGE == (
+        f"{uos}:{pins.UOS6_VERSION}-rc-seeded@{pins.UOS6_SEEDED_DIGEST}"
+    )
+    assert pins.UOS6_UPGRADE_IMAGE == (
+        f"{uos}:{pins.UOS6_VERSION}-rc-upgrade@{pins.UOS6_UPGRADE_DIGEST}"
     )
 
 
