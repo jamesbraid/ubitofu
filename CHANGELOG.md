@@ -7,38 +7,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- A Network 11 site needs the `jamesbraid/unifi` provider fork,
+  <PROVIDER_VERSION> or later. Network 11 replaces every object id with a
+  UUID. Only a provider that can import a UUID, re-home a re-keyed object,
+  and refuse a stale id with an error gives `rekey` and `reconcile` the plans
+  they read. `ubiquiti-community/unifi` does not do this yet.
+- `generate` and `reconcile` receipts carry new input digests, so a receipt
+  written by 0.10 no longer decodes. Both now pin a `controller_objects`
+  digest, and `provider_schema` covers the provider's data sources as well as
+  its resources, so its value changes too. Consumers that decode receipts
+  must accept the new field, and must not compare a `provider_schema` digest
+  across the upgrade.
+
+### Added
+
+- `ubitofu rekey` follows the Network 11 id re-key. After the upgrade, state,
+  import blocks and literal ids in HCL still hold the old ids. `rekey` plans
+  with refresh and maps each old id to its new one. A re-homed object maps
+  from the plan's drift. An object the provider refuses, or one the
+  controller deleted and recreated, maps to a controller object by its
+  natural key, which must be unique on both sides. A firewall policy matches
+  on its name, both zones and its index. A WireGuard peer matches on its
+  public key within its server. Anything ambiguous exits 3 and nothing is
+  written.
+
+  `rekey` also follows objects the module does not manage. Built-in firewall
+  zones, the default user group and similar objects sit in HCL as literal
+  ids with nothing in state to say where they moved. Every object whose old
+  and new values are both known teaches the pairs its reference attributes
+  held, until no new pair appears. An old id learned two ways blocks. State
+  is read with `tofu state pull`, so a site whose state an older provider
+  release wrote under an earlier schema version re-keys too.
+
+  `rekey` is read-only by default. `--write` rewrites import blocks to the new
+  ids and turns literal ids into references to their own resources, such as
+  `unifi_network.iot.id`. Where a reference would form a cycle, or the
+  attribute cannot hold one, the new id is written as a literal and the
+  receipt says why. ubitofu never writes state, so the receipt names the
+  commands that finish the job, to run in order: `tofu state rm` and
+  `tofu import` for each refused object, then `tofu apply -refresh-only`, then
+  a `tofu plan` that must show no changes. Objects that depend on a refused
+  one are not planned until it is imported again, so run `rekey` a second
+  time to pick them up. The `rekey` receipt is the one receipt that names
+  object ids, because the import commands need them.
+- `generate` writes references instead of literal ids, so the next re-key
+  only touches import blocks. A firewall policy's `zone_id` becomes
+  `unifi_firewall_zone.iot.id` rather than the zone's id. A built-in object
+  that ubitofu does not import, such as a default firewall zone, user group,
+  RADIUS profile or AP group, becomes a data block that looks it up by name.
+  That happens only when the provider serves a data source keyed by name and
+  no other object on the endpoint shares the name.
+
+  On Network 11 a network's `firewall_zone_id` and its zone's `network_ids`
+  point at each other, which OpenTofu rejects as a cycle. The network's
+  `firewall_zone_id` stays literal to break it. Every id left literal is a
+  warning in the outcome, with the reason: no matching object, no usable
+  lookup, a broken cycle, or an attribute that cannot hold a reference.
+- `reconcile` writes references in the resources it appends, by the same
+  rules, and reports the same warnings. Committed HCL keeps its literals.
+  Converting those is the job of `rekey --write`.
+
+### Changed
+
+- `reconcile` takes its merge base from the state the previous run left,
+  not from the plan's refresh. The refresh already holds the controller's
+  current values, so in 0.10 the base always equalled live. A rename made in
+  the UI read as a pending HCL change, and the next apply reverted it. UI
+  edits are now captured. A controller-side delete now reads as a delete,
+  where 0.10 lost the address from the comparison altogether.
+- Every plan ubitofu runs passes `-refresh=true`. A plan without a refresh
+  carries no drift, so an edited site reads as untouched, and the plan JSON
+  does not record whether a refresh happened. An inherited
+  `TF_CLI_ARGS_plan=-refresh=false` no longer slips through.
+- `reconcile` renders an object it appends from the provider's import read,
+  the way `generate` does, and through the same renderer, so both commands
+  write the same HCL for the same object. 0.10 rendered it from the raw
+  controller record, matched to provider attributes by name. On a Network
+  10.6 default network that wrote the integer `14400` where the provider
+  wants a duration, and dropped `subnet`, so applying the block would clear
+  the subnet. An append also gains `generate`'s secret handling: a variable
+  for a sensitive attribute and `ignore_changes` for a write-only one. An
+  object the provider refuses to import blocks as incomparable, and the rest
+  of the site still appends.
+- `reconcile` and `check` block when the controller re-keys an object. On
+  Network 11 the old id stops resolving, so one object reached reconcile as a
+  deleted state address plus an unmanaged record. 0.10 appended a second
+  block for it, typically under a suffixed name such as `iot_2`, and under
+  the capture deletion policy removed the original. A unique match on the
+  type's natural key now blocks as `controller_id_changed`, and so does an
+  address whose provider id changed between state and the plan. Any other
+  overlap blocks as `controller_id_change_ambiguous` instead of a guess.
+  Follow the re-key with `rekey`.
+
 ### Fixed
 
+- `reconcile` works on a module with no resources yet. OpenTofu writes no
+  `resource_changes` for such a module, and the first run failed with
+  "resource_changes: missing field" instead of appending the site.
+- `reconcile` compares sites it does not manage. The controller calls a
+  site's display name `desc` and the provider requires `description`, so
+  every unmanaged site was incomparable. The sites list is controller-wide,
+  so in practice that blocked every edit on every controller.
 - `generate` and `reconcile` keep a required list the provider reads back
   empty. An AP group with no members lost `device_macs = []`, and the plan
   then failed with a missing required argument.
-- `rekey` no longer turns the literal id that broke a reference cycle back
-  into a reference. Re-keying a site whose firewall zone names its network
-  rewrote the network's `firewall_zone_id` to point at the zone, and OpenTofu
-  rejected the module with `Error: Cycle`. The id now stays literal, takes the
-  new value, and the receipt reports it with the reason `reference_cycle`.
-- `rekey` runs right after a provider upgrade. It read state through
-  `tofu show -json`, which refuses state an older provider release stored
-  under an earlier schema version until a plan or apply upgrades it, and on
-  a Network 11 site the stale ids block both. A site whose state came from
-  0.101.2, which stored `unifi_device` at schema version 2, could not run
-  `rekey` at all. It now reads raw state with `tofu state pull`.
-- `rekey` follows objects the module does not manage. Built-in firewall
-  zones, the default user group and other unmanaged objects sit in
-  committed HCL as literal ids, and nothing in state said where they moved,
-  so policies between built-in zones could not be matched and the literals
-  stayed stale. Every object whose old and new values are both known now
-  pairs the ids its reference attributes held before and after the re-key.
-  A refused policy whose zones nobody maps matches on its name and index
-  when those are unique, and the zones it held teach their new ids to the
-  next policy. A learned id becomes a data lookup by name where one exists,
-  else the new literal id, and the receipt lists each one with the
-  attribute it came from. An old id learned two ways blocks.
-- `rekey` tells same-named WireGuard peers apart by public key within their
-  server, as the provider's own re-home does, and falls back to the name
-  only for a peer stored without a key.
-- `rekey` no longer reports a UUID-shaped value its own attribute reads back
-  unchanged, such as a dynamic DNS login, as a stale object id.
+
 - A failed tofu command says why. The error held only the exit code, so
   `tofu show failed (exit 1): execution failed` gave no cause. It now ends
   with OpenTofu's error summaries, at most three short lines. Diagnostic
