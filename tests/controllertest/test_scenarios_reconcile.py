@@ -72,6 +72,33 @@ def _reconcile_items(sbx, capsys, address):
     return code, outcome, [i for i in outcome["items"] if i["address"] == address]
 
 
+def _planned_changes(sbx):
+    """Every resource the next apply would create, update or delete.
+
+    Imports of objects reconcile appended are expected and are not changes in
+    themselves; an import that would also rewrite the object is.
+    """
+    sbx.tofu("plan", "-input=false", "-out=check.tfplan")
+    plan = json.loads(sbx.tofu("show", "-json", "check.tfplan").stdout)
+    return {rc["address"]: rc["change"]["actions"] for rc in plan["resource_changes"]
+            if rc["change"]["actions"] != ["no-op"]}
+
+
+# Reconcile renders an object nothing manages yet from the raw controller
+# record, matched to provider attributes by name, and only the managed half
+# reads through the provider. On the default network that writes the
+# controller's integer seconds into ipv6_ra_preferred_lifetime, which the
+# provider takes as a duration string, and drops subnet, whose controller key
+# is ip_subnet. Strict, so the fix flips these back on.
+_CONTROLLER_ONLY_FROM_RAW = pytest.mark.xfail(
+    strict=True,
+    raises=RuntimeError,
+    reason="appended controller-only objects are rendered from the raw "
+    "controller record, not the provider's read",
+)
+
+
+@_CONTROLLER_ONLY_FROM_RAW
 def test_ui_edit_is_captured_into_hcl_not_reverted(seeded_controller, seeder,
                                                    make_sandbox, capsys):
     site = seeder.add_site("ui-edit-capture")
@@ -89,16 +116,13 @@ def test_ui_edit_is_captured_into_hcl_not_reverted(seeded_controller, seeder,
     assert outcome["blocked"] is False, blocking
     assert code == 0, blocking
     assert (sbx.workdir / "main.tf").read_text() == _group_hcl("lab-servers")
-    # Reconcile also appended the rest of the fresh site, which is not under
-    # test and which the pinned provider partly rejects (the default network's
-    # ipv6_ra_preferred_lifetime). Set it aside so the plan below judges only
-    # the captured group: a clean refreshed plan means apply reverts nothing.
-    for path in sbx.workdir.glob("*.tf"):
-        if path.name not in {"main.tf", "providers.tf"}:
-            path.rename(path.with_suffix(".tf.aside"))
-    sbx.tofu("plan", "-input=false", "-detailed-exitcode")
+    # Reconcile also appended the rest of the fresh site. Applying the result
+    # must change nothing: not the captured group, and not the objects it
+    # imports.
+    assert _planned_changes(sbx) == {}
 
 
+@_CONTROLLER_ONLY_FROM_RAW
 def test_ui_created_object_is_appended_with_references_not_ids(seeded_controller, seeder,
                                                                make_sandbox, capsys):
     site = seeder.add_site("append-references")
@@ -122,13 +146,7 @@ def test_ui_created_object_is_appended_with_references_not_ids(seeded_controller
     assert appended.count(lan["_id"]) == 1, appended
     assert appended.count(profile["_id"]) == 1, appended
     assert (sbx.workdir / "main.tf").read_text() == _group_hcl("lab-hosts")
-    # The pinned provider rejects the default network's
-    # ipv6_ra_preferred_lifetime, which is not under test. Without it, the
-    # module validates, so the reference resolves and forms no cycle.
-    (sbx.workdir / "reconciled_new.tf").write_text("".join(
-        line for line in appended.splitlines(keepends=True)
-        if "ipv6_ra_preferred_lifetime" not in line
-    ))
+    # The module validates, so the reference resolves and forms no cycle.
     sbx.tofu("validate", "-no-color")
 
 

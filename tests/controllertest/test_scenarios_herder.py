@@ -12,6 +12,8 @@ runner has no socket — see the controller job in .github/workflows/ci.yml.
 """
 import pytest
 
+from ubitofu.errors import TofuExecutionError
+
 from .adopt import adopt_fleet, devices_by_mac
 from .readiness import login_client
 
@@ -40,6 +42,15 @@ def test_herded_devices_adopt_and_reach_connected(sim_fleet):
         )
 
 
+# Provider 0.114 imports unifi_device through its generic "site:id" or "id"
+# handle, so a MAC, which is how a device is imported and what 0.101.2
+# accepted, fails as "Invalid Import ID" before any controller call. Strict, so
+# the provider fix flips this back on.
+@pytest.mark.xfail(
+    strict=True,
+    raises=TofuExecutionError,
+    reason="provider 0.114 rejects a MAC as a unifi_device import id",
+)
 def test_herded_devices_reach_the_fail_closed_generation_snapshot(
     adopted_sim_fleet, make_sandbox
 ):

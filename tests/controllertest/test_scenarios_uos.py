@@ -43,9 +43,9 @@ def test_uos_smoke_version(uos_controller):
     # platform version pre-login, and the one that would (the SSO/portal
     # session) is the one this file documents as unreachable without a
     # browser.
-    # For 5.1.21-sim there is no pin to default against here (see below) —
+    # For the UOS image there is no pin to default against here (see below) —
     # the live test's own observed value IS the value; report it rather
-    # than assert a specific pin. Observed during verification: "10.4.57"
+    # than assert a specific pin. Observed during verification: "10.6.109"
     # (coincidentally == pins.NETWORK_VERSION today — coincidence, not a
     # guarantee; see the no-default rationale below).
     expected = os.environ.get("UNIFI_TEST_UOS_EXPECT_VERSION")

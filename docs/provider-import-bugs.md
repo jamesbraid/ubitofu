@@ -12,10 +12,10 @@ demand.
 - Controller: `ghcr.io/jamesbraid/unifi-network:10.4.57-seeded` (classic
   dialect, fresh site via `cmd/sitemgr add-site`, one seeded corporate
   network with VLAN + subnet).
-- Provider: `registry.terraform.io/jamesbraid/unifi` 0.101.1. The sandbox now
-  pins 0.101.2 in `tests/controllertest/pins.py`, because the 0.101.1 tag was
-  pruned and the registry can no longer install it. Previously v0.55.0 from
-  the public registry.
+- Provider: `registry.terraform.io/jamesbraid/unifi` 0.101.1. The 0.101.1
+  tag was later pruned and the registry can no longer install it; the sandbox
+  pin in `tests/controllertest/pins.py` has since moved on. Previously v0.55.0
+  from the public registry.
   The sandbox pinned nothing then, so that first recording names whatever the
   registry served that day.
 - Flow after the fixture passes ubitofu's fail-closed coverage gate:

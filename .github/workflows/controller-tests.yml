@@ -45,15 +45,15 @@ jobs:
         # device fleet here, which is why these scenarios run in this workflow
         # and not in ci.yml's controller job, which uses service containers.
         id: herder
-        uses: jamesbraid/unifi-emu/.github/actions/install-herder@v0.5.1
+        uses: jamesbraid/unifi-emu/.github/actions/install-herder@v0.5.5
       - name: Install package with controller extras
         run: pip install -c ci/constraints.txt -e ".[dev,controller]"
       - name: Run controller scenarios (testcontainers, incl. UOS and herder)
         env:
           UNIFI_TEST_REQUIRE: "1"
-          UNIFI_TEST_EXPECT_VERSION: "10.4.57"
+          UNIFI_TEST_EXPECT_VERSION: "10.6.109"
           # bundled network-app version reported on 7443 — NOT the UOS platform version (see tests/controllertest/test_scenarios_uos.py)
-          UNIFI_TEST_UOS_EXPECT_VERSION: "10.4.57"
+          UNIFI_TEST_UOS_EXPECT_VERSION: "10.6.109"
           UNIFI_TEST_HERDER_BIN: ${{ steps.herder.outputs.path }}
           # No synthetic image here on purpose: a release herder compiles in
           # the one built from its own tag, so the two can never disagree.

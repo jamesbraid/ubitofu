@@ -19,27 +19,27 @@ build whose readiness this suite no longer waits for. The digest is what
 makes that impossible; the tag is kept for readability.
 
 Never use the sliding `latest` / `sim` / `seeded` tags. They follow the
-highest stable upstream version, which is now 10.5.67 — a controller-version
-jump hiding behind a tag that looks like a variant selector.
+highest stable upstream version, so the next upstream release would become a
+controller-version jump hiding behind a tag that looks like a variant
+selector.
 """
 
-NETWORK_VERSION = "10.4.57"
-UOS_VERSION = "5.1.21"
+NETWORK_VERSION = "10.6.109"
+UOS_VERSION = "5.1.42"
 # The build behind each version pin, for the error message when a stale local
-# image is what actually booted. 10.4.57 is a maintenance line now that
-# upstream's default is 10.5.67, so it keeps receiving builds.
-NETWORK_BUILD = "10.4.57-4"  # rev 5638d2a
-UOS_BUILD = "5.1.21-6"  # rev a261a8c
+# image is what actually booted.
+NETWORK_BUILD = "10.6.109-1"  # rev 7878238
+UOS_BUILD = "5.1.42-3"  # rev 7878238, bundles Network 10.6.109
 # unifi-emu, which releases the herder binary and the synthetic device image
 # from one tag. The binary carries its matching image reference compiled in,
 # so pinning the version pins both halves and neither can float. No digest:
 # a unifi-emu release tag is immutable, never rebuilt in place.
-EMU_VERSION = "0.5.1"
+EMU_VERSION = "0.5.5"
 
-SEEDED_DIGEST = "sha256:697d93108a13db254505a4154f2822ca0bf9131ae121bf023c1e92f1bf974a62"
-SIM_DIGEST = "sha256:584be3a2e45c4913e1bc373eff9c7330609c82085d4fc6f5ea365abdcdb3e664"
-UOS_DIGEST = "sha256:5d35a31f09611c4cc6bb9bf16c98056396aa02fe0f817efbe50da55bcde3ac0e"
-UOS_SEEDED_DIGEST = "sha256:9661c539167a16d8c8f45a06586adeb37c0c615d8d854a3b4f2c07bb4623ec4b"
+SEEDED_DIGEST = "sha256:4f4d6eba226794fbfe6a65b1ff1a5aff403f5227f52066aaf4cca2e1ba2c7520"
+SIM_DIGEST = "sha256:31abfadd70d3e3b5911fcfdf574a3782096b5ec942ba1bae7c1385e2d4376cfe"
+UOS_DIGEST = "sha256:7ed891df6f5d0f7cdef7a3ba22d9e30f08fa02bb98c0cd0da4fd74579c85bfcb"
+UOS_SEEDED_DIGEST = "sha256:ca9b9868cb98ef471443dc5c612236683c834d6e69ab4b60414b1804971500d6"
 
 SEEDED_IMAGE = f"ghcr.io/jamesbraid/unifi-network:{NETWORK_VERSION}-seeded@{SEEDED_DIGEST}"
 SIM_IMAGE = f"ghcr.io/jamesbraid/unifi-network:{NETWORK_VERSION}-sim@{SIM_DIGEST}"
@@ -68,4 +68,6 @@ READYZ_PATH = "/readyz"
 # Both darwin_arm64 and linux_amd64 are published, so local Colima runs and
 # the CI step both resolve.
 PROVIDER_SOURCE = "registry.terraform.io/jamesbraid/unifi"
-PROVIDER_VERSION = "0.101.2"
+# v0.114.1 is tagged but has no release, so the registry does not list it and
+# `tofu init` cannot install it. Check the registry before moving to it.
+PROVIDER_VERSION = "0.114.0"

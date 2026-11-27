@@ -172,16 +172,16 @@ jobs:
       UNIFI_TEST_SEEDED_READY: http://seeded:9099/readyz
       UNIFI_TEST_SIM_READY: http://sim:9099/readyz
       # Must carry the same version literal as the image tags below.
-      UNIFI_TEST_EXPECT_VERSION: "10.4.57"
+      UNIFI_TEST_EXPECT_VERSION: "10.6.109"
       UNIFI_TEST_REQUIRE: "1"
     # Digest as well as tag: upstream rebuilds a published version in place,
     # so the tag alone does not say which build this is. Digests must match
     # tests/controllertest/pins.py; test_pins.py enforces that.
     services:
       seeded:
-        image: ghcr.io/jamesbraid/unifi-network:10.4.57-seeded@sha256:697d93108a13db254505a4154f2822ca0bf9131ae121bf023c1e92f1bf974a62
+        image: ghcr.io/jamesbraid/unifi-network:10.6.109-seeded@sha256:4f4d6eba226794fbfe6a65b1ff1a5aff403f5227f52066aaf4cca2e1ba2c7520
       sim:
-        image: ghcr.io/jamesbraid/unifi-network:10.4.57-sim@sha256:584be3a2e45c4913e1bc373eff9c7330609c82085d4fc6f5ea365abdcdb3e664
+        image: ghcr.io/jamesbraid/unifi-network:10.6.109-sim@sha256:31abfadd70d3e3b5911fcfdf574a3782096b5ec942ba1bae7c1385e2d4376cfe
     steps:
       - uses: actions/checkout@v4
       - name: Install OpenTofu
