@@ -150,9 +150,11 @@ MANIFEST: tuple[ResourceSpec, ...] = (
     ResourceSpec("unifi_power_supervisor",
                  "v2/api/site/{site}/power-supervisors", "_id",
                  natural_key=NaturalKeyPolicy(("device_mac",))),
-    # two-level
+    # two-level. WireGuard keeps a public key unique per server, and two
+    # peers on one server can share a name, so the key names the peer.
     ResourceSpec("unifi_wireguard_peer",
-                 "v2/api/site/{site}/wireguard", "wg_two_level"),
+                 "v2/api/site/{site}/wireguard", "wg_two_level",
+                 natural_key=NaturalKeyPolicy(("public_key",))),
     # singletons (import by site name — provider sets id = site on read), so
     # nothing to re-key
     ResourceSpec("unifi_setting", "get/setting", "site", natural_key=None),

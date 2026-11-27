@@ -250,7 +250,6 @@ def test_object_id_resources_default_their_natural_key_to_name():
     assert declared["unifi_firewall_zone"] == NaturalKeyPolicy(("name",))
     assert declared["unifi_firewall_policy"] == NaturalKeyPolicy(("name",))
     assert declared["unifi_ap_group"] == NaturalKeyPolicy(("name",))
-    assert declared["unifi_wireguard_peer"] == NaturalKeyPolicy(("name",))
 
 
 def test_unnamed_resources_declare_the_attribute_that_names_them():
@@ -259,6 +258,13 @@ def test_unnamed_resources_declare_the_attribute_that_names_them():
     assert declared["unifi_traffic_route"] == NaturalKeyPolicy(("description",))
     assert declared["unifi_power_supervisor"] == NaturalKeyPolicy(("device_mac",))
     assert declared["unifi_dynamic_dns"] == NaturalKeyPolicy(("host_name",))
+
+
+def test_wireguard_peers_are_named_by_their_public_key():
+    # Two peers can share a name; WireGuard keeps the key unique per server.
+    assert spec_for_type("unifi_wireguard_peer").natural_key == NaturalKeyPolicy(
+        ("public_key",)
+    )
 
 
 def test_mac_and_site_keyed_resources_declare_no_natural_key():

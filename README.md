@@ -178,12 +178,22 @@ changed. It refuses an object it cannot re-home to exactly one object, such
 as a firewall policy, with a stale-id error. ubitofu then plans around the
 refused addresses and matches each one, and each object the controller
 deleted and recreated, to one controller object by its natural key. A
-firewall policy matches on its name, both zones, and its index. A match must
-be unique on both sides. Anything ambiguous exits 3 and nothing is written.
+firewall policy matches on its name, both zones, and its index, and a
+WireGuard peer on its public key within its server. A match must be unique
+on both sides. Anything ambiguous exits 3 and nothing is written.
 
-The receipt lists every mapping and where it came from, every rewrite, every
-id left literal and why, and the commands that finish the job. When it is
-clean, write the HCL:
+Objects the module does not manage, such as the built-in firewall zones, move
+too, and committed HCL may hold their old ids as literals. ubitofu learns
+where they went from the objects it does know: a reference attribute that
+held one id before the re-key and another after it pairs the two. A policy
+whose zones nobody maps still matches on its name and index when those are
+unique, and the zones it held teach their new ids to the next policy. A
+learned id becomes a data lookup by name where the provider serves one, else
+the new literal id. An old id learned two ways blocks.
+
+The receipt lists every mapping and where it came from, every learned id and
+the attribute it came from, every rewrite, every id left literal and why,
+and the commands that finish the job. When it is clean, write the HCL:
 
 ```console
 ubitofu rekey --write --config config.toml

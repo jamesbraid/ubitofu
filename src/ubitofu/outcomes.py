@@ -102,6 +102,8 @@ _ITEM_VOCABULARY: dict[str, tuple[Literal["info", "warning", "blocking"], str]] 
     "health_baseline_missing": ("blocking", "health baseline is unavailable"),
     "object_id_rehomed": ("info", "provider re-homed the object id"),
     "object_id_matched": ("warning", "object must be re-imported under its new id"),
+    "object_id_learned": ("info", "object id learned from an attribute"),
+    "object_id_learn_conflict": ("blocking", "learned object id maps two ways"),
     "object_id_vanished": ("warning", "object vanished and nothing replaces it"),
     "object_id_deferred": ("warning", "object was not planned around a refused object"),
     "object_id_left_literal": ("warning", "object id left literal"),
@@ -229,6 +231,8 @@ COMMAND_PROFILES: Mapping[str, _CommandProfile] = MappingProxyType(
                 {
                     "object_id_rehomed",
                     "object_id_matched",
+                    "object_id_learned",
+                    "object_id_learn_conflict",
                     "object_id_vanished",
                     "object_id_deferred",
                     "object_id_left_literal",
@@ -276,6 +280,12 @@ _PREVIEW_KEYS = frozenset({"changed_paths", "candidate_digests"})
 _REKEY_ROWS: Mapping[str, Mapping[str, tuple[type, ...]]] = MappingProxyType(
     {
         "mappings": {"address": (str,), "old_id": (str,), "new_id": (str,), "source": (str,)},
+        "learned": {
+            "source": (str,),
+            "old_id": (str,),
+            "new_id": (str,),
+            "reason": (str, _NONE),
+        },
         "refused": {
             "address": (str,),
             "origin": (str,),
@@ -304,6 +314,7 @@ _REKEY_ROWS: Mapping[str, Mapping[str, tuple[type, ...]]] = MappingProxyType(
 )
 _REKEY_SECTIONS = (
     ("Id mappings:", "mappings", "{address} {old_id} -> {new_id} ({source})"),
+    ("Learned from attributes:", "learned", "{source} {old_id} -> {new_id}"),
     ("Refused or replaced objects:", "refused", "{address} {old_id} {status} ({origin})"),
     ("Rewrites:", "rewrites", "{source_path}:{line} {kind} {old_id} -> {replacement}"),
     ("Left literal:", "literals", "{source_path}:{line} {owner} {attribute_path} {value}"),

@@ -56,6 +56,7 @@ def _outcome(command: str, *, blocked: bool = False) -> CommandOutcome:
                     "changed_paths": [],
                     "candidate_digests": [],
                     "mappings": [],
+                    "learned": [],
                     "refused": [],
                     "rewrites": [],
                     "literals": [],

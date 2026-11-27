@@ -23,6 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a Network 11 site the stale ids block both. A site whose state came from
   0.101.2, which stored `unifi_device` at schema version 2, could not run
   `rekey` at all. It now reads raw state with `tofu state pull`.
+- `rekey` follows objects the module does not manage. Built-in firewall
+  zones, the default user group and other unmanaged objects sit in
+  committed HCL as literal ids, and nothing in state said where they moved,
+  so policies between built-in zones could not be matched and the literals
+  stayed stale. Every object whose old and new values are both known now
+  pairs the ids its reference attributes held before and after the re-key.
+  A refused policy whose zones nobody maps matches on its name and index
+  when those are unique, and the zones it held teach their new ids to the
+  next policy. A learned id becomes a data lookup by name where one exists,
+  else the new literal id, and the receipt lists each one with the
+  attribute it came from. An old id learned two ways blocks.
+- `rekey` tells same-named WireGuard peers apart by public key within their
+  server, as the provider's own re-home does, and falls back to the name
+  only for a peer stored without a key.
+- `rekey` no longer reports a UUID-shaped value its own attribute reads back
+  unchanged, such as a dynamic DNS login, as a stale object id.
 - A failed tofu command says why. The error held only the exit code, so
   `tofu show failed (exit 1): execution failed` gave no cause. It now ends
   with OpenTofu's error summaries, at most three short lines. Diagnostic

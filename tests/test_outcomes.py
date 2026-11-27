@@ -526,6 +526,7 @@ def _rekey_payload(**overrides: object) -> dict[str, object]:
     payload: dict[str, object] = {
         **_preview_payload(),
         "mappings": [],
+        "learned": [],
         "refused": [],
         "rewrites": [],
         "literals": [],

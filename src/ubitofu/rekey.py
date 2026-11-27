@@ -10,6 +10,15 @@ stale-id diagnostic, and an object the controller deleted and recreated simply
 vanishes from the refresh. Those two are matched to one enumerated controller
 object by natural key, and only a match that is unique on both sides counts.
 
+Objects the module does not manage, such as the built-in firewall zones, move
+too, and nothing in state says where. Every object whose old and new values
+are both known teaches those moves instead: an id-shaped reference attribute
+that held one id before the re-key and another after it pairs the two. A
+refused policy whose zones nobody manages matches on what it has left, its
+name and index, and the zones it held then teach their new ids to the next
+policy. Learning repeats until nothing new is learned, and an id learned two
+ways is a conflict that blocks, never a choice.
+
 ubitofu never writes state. It rewrites HCL so each mapped id becomes a
 reference to its own resource and each import block takes the new id, then
 names the state commands the operator runs.
@@ -19,9 +28,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Literal, TypeAlias
+from typing import Literal, TypeAlias, cast
 
 from .controller import Controller
 from .controller_projection import build_controller_snapshot
@@ -30,6 +40,7 @@ from .errors import TofuExecutionError
 from .id_migration import (
     IdFinding,
     IdMigrationPlan,
+    IdReplacement,
     IdRewrite,
     LiteralReplacement,
     ReferenceReplacement,
@@ -54,7 +65,14 @@ from .reconcile_model import (
     StateDocument,
     parse_opentofu_address,
 )
-from .references import _OBJECT_ID_RULES, ReferenceTargets, plan_references
+from .references import (
+    _OBJECT_ID_RULES,
+    ReferenceTargets,
+    _block,
+    _string_leaf,
+    plan_references,
+    reference_targets,
+)
 from .tofu_json import (
     PlanDiagnostic,
     parse_plan_document,
@@ -67,24 +85,49 @@ from .values import FrozenObject, FrozenValue, freeze_value
 # The provider's error for an id the controller no longer resolves and which
 # it cannot re-home to exactly one object.
 STALE_ID_SUMMARY = "Stale Pre-Network-11 ID"
-_POLICY = "unifi_firewall_policy"
-_ZONE = "unifi_firewall_zone"
-# A policy name is only unique within its zone pair, and the controller orders
-# policies by index, so the four together name one policy. The zone ids are
-# compared after the old ones are mapped to the zones' new ids.
-_POLICY_KEY: tuple[tuple[str, ...], ...] = (
-    ("name",),
-    ("source", "zone_id"),
-    ("destination", "zone_id"),
-    ("index",),
-)
-_ZONE_PATHS = frozenset({("source", "zone_id"), ("destination", "zone_id")})
 
 MappingSource: TypeAlias = Literal["drift", "data_source", "natural_key"]
 RefusalOrigin: TypeAlias = Literal["refused", "vanished"]
 RefusalStatus: TypeAlias = Literal[
-    "matched", "no_candidate", "ambiguous", "incomplete_key", "unmapped_zone"
+    "matched",
+    "no_candidate",
+    "ambiguous",
+    "incomplete_key",
+    "unmapped_zone",
+    "unmapped_server",
 ]
+
+_POLICY = "unifi_firewall_policy"
+_PEER = "unifi_wireguard_peer"
+# A key component is a plain value, an id that moved with the re-key and is
+# compared after mapping, or, for a WireGuard peer, the server its import id
+# names first.
+_Component: TypeAlias = tuple[Literal["value", "id", "parent"], tuple[str, ...]]
+# A policy name is only unique within its zone pair, and the controller orders
+# policies by index, so the four together name one policy.
+_POLICY_KEY: tuple[_Component, ...] = (
+    ("value", ("name",)),
+    ("id", ("source", "zone_id")),
+    ("id", ("destination", "zone_id")),
+    ("value", ("index",)),
+)
+# WireGuard keeps a public key unique per server, so the server's new id and
+# the key name one peer, as the provider's own re-home matches it. A peer
+# stored without a key falls back to its name.
+_PEER_SERVER: _Component = ("parent", ("network_id",))
+_PEER_FALLBACK: _Component = ("value", ("name",))
+# What a refusal is when a key component maps nowhere and the rest of its key
+# does not single out one object.
+_UNMAPPED: dict[str, RefusalStatus] = {_POLICY: "unmapped_zone", _PEER: "unmapped_server"}
+
+
+class _Unknown:
+    """A key component whose old id nothing maps yet, which any value matches."""
+
+
+_UNKNOWN = _Unknown()
+_KeyValue: TypeAlias = FrozenValue | _Unknown
+_Key: TypeAlias = tuple[tuple[_Component, _KeyValue], ...]
 
 
 @dataclass(frozen=True)
@@ -110,6 +153,23 @@ class Refusal:
     old_id: str | None
     status: RefusalStatus
     import_id: str | None = None
+
+
+@dataclass(frozen=True)
+class LearnedId:
+    """An id no address owns, learned from one attribute that held it.
+
+    ``address`` held ``old_id`` at ``attribute_path`` before the re-key and
+    holds ``new_id`` there now. ``conflict`` marks a pair another attribute or
+    mapping contradicts, with a different new id for the old one or a
+    different old id for the new one.
+    """
+
+    address: str
+    attribute_path: tuple[str | int, ...]
+    old_id: str
+    new_id: str
+    conflict: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,12 +206,14 @@ class RekeyPreview:
     left: tuple[IdFinding, ...]
     migration: IdMigrationPlan | None
     invalid: bool = False
+    learned: tuple[LearnedId, ...] = ()
 
     @property
     def blocked(self) -> bool:
         return (
             self.invalid
             or any(_refusal_blocks(refusal) for refusal in self.refusals)
+            or any(row.conflict for row in self.learned)
             or any(finding.reason == "json_source_read_only" for finding in self.left)
         )
 
@@ -238,10 +300,30 @@ def refused_addresses(diagnostics: tuple[PlanDiagnostic, ...]) -> tuple[str, ...
 
 
 def plan_rekey(inputs: RekeyInputs) -> RekeyPreview:
-    """Map every changed id and plan the HCL rewrite without any I/O."""
+    """Map every changed id and plan the HCL rewrite without any I/O.
+
+    Matching and learning feed each other: a match teaches the ids its
+    object's attributes moved to, and those ids complete the keys of other
+    refused objects. Both run again until the known ids stop growing, which
+    they must, since every round only adds pairs drawn from finite inputs.
+    """
     rehomed = _rehomed(inputs)
-    refusals, matched = _match_refusals(inputs, rehomed)
+    live = _live_ids(inputs)
+    blocks = {resource_type: _block(value) for resource_type, value in inputs.schema.resources}
+    evidence = {(mapping.old_id, mapping.new_id) for mapping in rehomed}
+    rows: set[LearnedId] = set()
+    while True:
+        known = _unambiguous(evidence)
+        refusals, matched = _match_refusals(inputs, rehomed, known, live)
+        known = _unambiguous(evidence | {(item.old_id, item.new_id) for item in matched})
+        rows.update(_learn(inputs, refusals, blocks, known, live))
+        grown = evidence | {(item.old_id, item.new_id) for item in matched}
+        grown.update((row.old_id, row.new_id) for row in rows)
+        if grown == evidence:
+            break
+        evidence = grown
     mappings = tuple(sorted((*rehomed, *matched), key=lambda item: item.address))
+    learned = _check_learned(mappings, rows)
     deferred = _deferred(inputs)
     new_ids: dict[str, set[str]] = {}
     for mapping in mappings:
@@ -249,10 +331,14 @@ def plan_rekey(inputs: RekeyInputs) -> RekeyPreview:
     try:
         if any(len(ids) > 1 for ids in new_ids.values()):
             raise ValueError("one old id maps to two new ids")  # noqa: E501  # pragma: no mutate — equivalent: the message is never read, the except below turns every ValueError into an invalid preview
-        rewrites, left, migration = _plan_rewrites(inputs, mappings)
+        rewrites, left, migration = _plan_rewrites(inputs, mappings, learned)
     except ValueError:
-        return RekeyPreview(inputs, mappings, refusals, deferred, (), (), None, invalid=True)
-    return RekeyPreview(inputs, mappings, refusals, deferred, rewrites, left, migration)
+        return RekeyPreview(
+            inputs, mappings, refusals, deferred, (), (), None, invalid=True, learned=learned
+        )
+    return RekeyPreview(
+        inputs, mappings, refusals, deferred, rewrites, left, migration, learned=learned
+    )
 
 
 def rekey_outcome(preview: RekeyPreview, *, written: bool) -> CommandOutcome:
@@ -268,6 +354,18 @@ def rekey_outcome(preview: RekeyPreview, *, written: bool) -> CommandOutcome:
         )
         for mapping in preview.mappings
     ]
+    items.extend(
+        OutcomeItem(
+            "object_id_learn_conflict" if row.conflict else "object_id_learned",
+            "blocking" if row.conflict else "info",
+            row.address,
+            "learned object id maps two ways"
+            if row.conflict
+            else "object id learned from an attribute",
+            attribute_paths=(row.attribute_path,),
+        )
+        for row in preview.learned
+    )
     for refusal in preview.refusals:
         if refusal.status == "matched":
             continue
@@ -356,6 +454,16 @@ def rekey_outcome(preview: RekeyPreview, *, written: bool) -> CommandOutcome:
                     }
                     for mapping in preview.mappings
                 ],
+                "learned": [
+                    {
+                        "source": f"{row.address}."
+                        f"{_render_attribute_path(row.attribute_path)}",
+                        "old_id": row.old_id,
+                        "new_id": row.new_id,
+                        "reason": "conflict" if row.conflict else None,
+                    }
+                    for row in preview.learned
+                ],
                 "refused": [
                     {
                         "address": refusal.address,
@@ -420,13 +528,20 @@ def _rehomed(inputs: RekeyInputs) -> list[IdMapping]:
 
 
 def _match_refusals(
-    inputs: RekeyInputs, rehomed: list[IdMapping]
+    inputs: RekeyInputs,
+    rehomed: list[IdMapping],
+    known: dict[str, str],
+    live: frozenset[str],
 ) -> tuple[tuple[Refusal, ...], tuple[IdMapping, ...]]:
     """Pair each refused or vanished address with one enumerated object by natural key.
 
-    Zones are matched before policies, whose key names the zones' new ids.
-    Every record already held by an address, under its old id or a new one,
-    is out of the running.
+    A key component that names another object, such as a policy's zone, is
+    compared after mapping its old id through *known*. One nothing maps yet
+    matches any value, so a policy whose zones nobody manages still matches
+    on its name and index when those single out one object. Every record
+    already held by an address, under its old id or a new one, is out of the
+    running, and a match must be unique both ways: one record for the
+    address, and no other address that could take that record.
     """
     recorded = dict(inputs.state.resources)
     refreshed = dict(inputs.plan.refreshed_state.resources)
@@ -443,96 +558,272 @@ def _match_refusals(
     )
     claimed = {object_id for value in refreshed.values() if (object_id := _object_id(value))}
     claimed.update(mapping.new_id for mapping in rehomed)
-    zone_ids = {item.object_id for item in inputs.objects if _ZONE in item.resource_types}
-    zones = {
-        mapping.old_id: mapping.new_id
-        for mapping in rehomed
-        if parse_opentofu_address(mapping.address).resource_type == _ZONE
-    }
+    candidates = [
+        record
+        for record in inputs.records
+        if (object_id := record.import_id.split(":")[-1]) not in claimed
+        and is_object_id(object_id)
+    ]
     refusals: list[Refusal] = []
+    keyed: list[tuple[OpenTofuAddress, RefusalOrigin, str, _Key]] = []
+    for address, origin, value in pending:
+        old_id = _object_id(value)
+        if old_id is None:
+            refusals.append(Refusal(address.absolute, origin, None, "incomplete_key"))
+            continue
+        key = _state_key(address.resource_type, value, known, live)
+        if isinstance(key, str):
+            refusals.append(Refusal(address.absolute, origin, old_id, key))
+            continue
+        keyed.append((address, origin, old_id, key))
     matched: list[IdMapping] = []
-    for policies in (False, True):
-        group = [item for item in pending if (item[0].resource_type == _POLICY) is policies]
-        keyed: dict[tuple[str, tuple[FrozenValue, ...]], list[tuple[str, RefusalOrigin, str]]] = {}
-        for address, origin, value in group:
-            old_id = _object_id(value)
-            if old_id is None:
-                refusals.append(Refusal(address.absolute, origin, None, "incomplete_key"))
+    # A whole key outranks a partial one: a policy whose zones are all known
+    # takes its record before a policy that could only be it for want of a
+    # zone, which then chooses among what is left.
+    for partial in (False, True):
+        group = [item for item in keyed if _partial(item[3]) is partial]
+        taken = {mapping.new_id for mapping in matched}
+        choices = [
+            [
+                record
+                for record in candidates
+                if record.resource_type == address.resource_type
+                and record.import_id.split(":")[-1] not in taken
+                and _agrees(key, record)
+            ]
+            for address, _, _, key in group
+        ]
+        claimants: dict[str, int] = {}
+        for records in choices:
+            for record in records:
+                claimants[record.import_id] = claimants.get(record.import_id, 0) + 1
+        for (address, origin, old_id, _), records in zip(group, choices, strict=True):
+            if len(records) == 1 and claimants[records[0].import_id] == 1:
+                record = records[0]
+                refusals.append(
+                    Refusal(address.absolute, origin, old_id, "matched", record.import_id)
+                )
+                matched.append(
+                    IdMapping(
+                        address.absolute, old_id, record.import_id.split(":")[-1], "natural_key"
+                    )
+                )
                 continue
-            key = _state_key(address.resource_type, value, zones, zone_ids)
-            if isinstance(key, str):
-                refusals.append(Refusal(address.absolute, origin, old_id, key))
-                continue
-            keyed.setdefault((address.resource_type, key), []).append(
-                (address.absolute, origin, old_id)
-            )
-        candidates: dict[tuple[str, tuple[FrozenValue, ...]], list[ControllerRecord]] = {}
-        for record in inputs.records:
-            object_id = record.import_id.split(":")[-1]
-            if object_id in claimed or not is_object_id(object_id):
-                continue
-            record_key = _record_key(record)
-            if record_key is not None:
-                candidates.setdefault((record.resource_type, record_key), []).append(record)
-        # One record has one key, so no two keys compete for it and the order
-        # of this loop cannot change a match.
-        for type_and_key, items in keyed.items():
-            choices = candidates.get(type_and_key, [])
-            if len(items) == 1 and len(choices) == 1:
-                absolute, origin, old_id = items[0]
-                record = choices[0]
-                new_id = record.import_id.split(":")[-1]
-                refusals.append(Refusal(absolute, origin, old_id, "matched", record.import_id))
-                matched.append(IdMapping(absolute, old_id, new_id, "natural_key"))
-                if type_and_key[0] == _ZONE:
-                    zones[old_id] = new_id
-                continue
-            unmatched: RefusalStatus = "ambiguous" if choices else "no_candidate"
-            refusals.extend(
-                Refusal(absolute, origin, old_id, unmatched) for absolute, origin, old_id in items
-            )
+            status: RefusalStatus
+            if partial:
+                status = _UNMAPPED[address.resource_type]
+            else:
+                status = "ambiguous" if records else "no_candidate"
+            refusals.append(Refusal(address.absolute, origin, old_id, status))
     return tuple(sorted(refusals, key=lambda item: item.address)), tuple(matched)
+
+
+def _partial(key: _Key) -> bool:
+    return any(value is _UNKNOWN for _, value in key)
 
 
 def _state_key(
     resource_type: str,
     value: FrozenObject | None,
-    zones: dict[str, str],
-    zone_ids: set[str],
-) -> tuple[FrozenValue, ...] | RefusalStatus:
+    known: dict[str, str],
+    live: frozenset[str],
+) -> _Key | RefusalStatus:
     """The natural key state holds for one object, or why it has none."""
-    paths = _key_paths(resource_type)
-    if paths is None:
+    components = _key_components(resource_type, value)
+    if components is None:
         return "incomplete_key"
-    key: list[FrozenValue] = []
-    for path in paths:
+    key: list[tuple[_Component, _KeyValue]] = []
+    for component in components:
+        kind, path = component
         item = _path_value(value, path)
-        if path in _ZONE_PATHS and isinstance(item, str):
-            # A zone the re-key left alone keeps its id.
-            translated = zones.get(item, item if item in zone_ids else None)
-            if translated is None:
-                return "unmapped_zone"
-            item = translated
-        key.append(item)
-    return tuple(key) if _complete(key) else "incomplete_key"
+        if not _complete([item]):
+            return "incomplete_key"
+        if kind == "value":
+            key.append((component, item))
+        elif not isinstance(item, str):
+            return "incomplete_key"
+        else:
+            # An id the re-key left alone keeps it.
+            key.append((component, known.get(item, item if item in live else _UNKNOWN)))
+    return tuple(key)
 
 
-def _record_key(record: ControllerRecord) -> tuple[FrozenValue, ...] | None:
-    paths = _key_paths(record.resource_type)
-    if paths is None:
-        return None
-    key = [_path_value(record.raw, path) for path in paths]
-    return tuple(key) if _complete(key) else None
+def _agrees(key: _Key, record: ControllerRecord) -> bool:
+    for (kind, path), value in key:
+        if value is _UNKNOWN:
+            continue
+        if kind == "parent":
+            parts = record.import_id.split(":")
+            found: FrozenValue = parts[0] if len(parts) > 1 else None
+        else:
+            found = _path_value(record.raw, path)
+        if found != value:
+            return False
+    return True
 
 
-def _key_paths(resource_type: str) -> tuple[tuple[str, ...], ...] | None:
+def _key_components(
+    resource_type: str, value: FrozenObject | None
+) -> tuple[_Component, ...] | None:
     if resource_type == _POLICY:
         return _POLICY_KEY
     try:
         natural_key = spec_for_type(resource_type).natural_key
     except KeyError:
         return None
-    return None if natural_key is None else tuple((name,) for name in natural_key.attributes)
+    if natural_key is None:
+        return None
+    components: tuple[_Component, ...] = tuple(
+        ("value", (name,)) for name in natural_key.attributes
+    )
+    if resource_type != _PEER:
+        return components
+    if not _complete([_path_value(value, path) for _, path in components]):
+        components = (_PEER_FALLBACK,)
+    return (_PEER_SERVER, *components)
+
+
+def _live_ids(inputs: RekeyInputs) -> frozenset[str]:
+    """Every object id the controller holds now, so none of them is stale."""
+    live = {item.object_id for item in inputs.objects}
+    live.update(part for record in inputs.records for part in record.import_id.split(":"))
+    return frozenset(item for item in live if is_object_id(item))
+
+
+def _unambiguous(evidence: set[tuple[str, str]]) -> dict[str, str]:
+    """Each old id that pairs with exactly one new id, which no other old id takes."""
+    news: dict[str, set[str]] = {}
+    olds: dict[str, set[str]] = {}
+    for old_id, new_id in evidence:
+        news.setdefault(old_id, set()).add(new_id)
+        olds.setdefault(new_id, set()).add(old_id)
+    return {
+        old_id: new_id
+        for old_id, ids in news.items()
+        for new_id in ids
+        if len(ids) == 1 and len(olds[new_id]) == 1
+    }
+
+
+def _learn(
+    inputs: RekeyInputs,
+    refusals: tuple[Refusal, ...],
+    blocks: dict[str, Mapping[str, object]],
+    known: dict[str, str],
+    live: frozenset[str],
+) -> set[LearnedId]:
+    """Pair the old and new ids every reference attribute of a known object held.
+
+    Two kinds of object have both sides: one the refresh read in place, whose
+    drift holds its values before the re-key, and a refused one matched to a
+    record, whose state holds them. A record's keys are the controller's, so
+    only attributes the provider names the same way pair there, which is how
+    its natural key is read too.
+    """
+    sides: list[tuple[OpenTofuAddress, FrozenObject, FrozenObject]] = []
+    previous = dict(inputs.plan.previous_run_state.resources)
+    for address, value in inputs.plan.refreshed_state.resources:
+        before = previous.get(address)
+        if address.mode == "managed" and before is not None and before != value:
+            sides.append((address, before, value))
+    recorded = dict(inputs.state.resources)
+    records = {(record.resource_type, record.import_id): record for record in inputs.records}
+    for refusal in refusals:
+        if refusal.import_id is None:
+            continue
+        address = parse_opentofu_address(refusal.address)
+        before = recorded.get(address)
+        if before is not None:
+            sides.append(
+                (address, before, records[(address.resource_type, refusal.import_id)].raw)
+            )
+    rows: set[LearnedId] = set()
+    for address, before, after in sides:
+        block = blocks.get(address.resource_type)
+        if block is None:
+            continue
+        for path, old_id, new_id in _id_pairs(block, before, after, known):
+            # Only a move from an id the controller dropped to an object it
+            # holds is a re-key. That leaves alone an id the controller still
+            # knows, and any id-shaped value that names no object, such as a
+            # dynamic DNS login.
+            if old_id not in live and new_id in live and is_object_id(old_id):
+                rows.add(LearnedId(address.absolute, path, old_id, new_id))
+    return rows
+
+
+def _id_pairs(
+    block: Mapping[str, object],
+    before: FrozenObject,
+    after: FrozenObject,
+    known: dict[str, str],
+) -> list[tuple[tuple[str | int, ...], str, str]]:
+    """Pair what each writable string attribute held before with what it holds now.
+
+    A list pairs element by element, and only when its length held. A set
+    has no order, so it pairs only by elimination: after dropping what stayed
+    and what an already known id explains, one element left on each side.
+    """
+    now = dict(_slots(after))
+    pairs: list[tuple[tuple[str | int, ...], str, str]] = []
+    for path, old in _slots(before):
+        new = now.get(path)
+        if isinstance(old, str):
+            if isinstance(new, str) and _string_leaf(block, path) is not None:
+                pairs.append((path, old, new))
+            continue
+        leaf = _string_leaf(block, (*path, 0))
+        if not isinstance(new, tuple) or leaf is None:
+            continue
+        if leaf.get("type") == ["list", "string"]:
+            if len(old) == len(new):
+                pairs.extend(
+                    ((*path, position), item, new[position])
+                    for position, item in enumerate(old)
+                )
+            continue
+        explained = {known.get(item) for item in old}
+        gone = [item for item in old if item not in new and known.get(item) not in new]
+        came = [item for item in new if item not in old and item not in explained]
+        if len(gone) == 1 and len(came) == 1:
+            pairs.append(((*path, new.index(came[0])), gone[0], came[0]))
+    return pairs
+
+
+def _slots(
+    value: FrozenValue, path: tuple[str, ...] = ()
+) -> list[tuple[tuple[str, ...], str | tuple[str, ...]]]:
+    """Every string, and every collection of strings, under nested objects."""
+    if isinstance(value, FrozenObject):
+        return [slot for key, item in value.items for slot in _slots(item, (*path, key))]
+    if isinstance(value, str):
+        return [(path, value)]
+    if isinstance(value, tuple) and all(isinstance(item, str) for item in value):
+        return [(path, cast(tuple[str, ...], value))]
+    return []
+
+
+def _check_learned(
+    mappings: tuple[IdMapping, ...], rows: set[LearnedId]
+) -> tuple[LearnedId, ...]:
+    """Drop what a mapping already says and flag every pair something contradicts."""
+    mapped = {(mapping.old_id, mapping.new_id) for mapping in mappings}
+    claims = mapped | {(row.old_id, row.new_id) for row in rows}
+    news: dict[str, set[str]] = {}
+    olds: dict[str, set[str]] = {}
+    for old_id, new_id in claims:
+        news.setdefault(old_id, set()).add(new_id)
+        olds.setdefault(new_id, set()).add(old_id)
+    return tuple(
+        sorted(
+            (
+                replace(row, conflict=len(news[row.old_id]) > 1 or len(olds[row.new_id]) > 1)
+                for row in rows
+                if (row.old_id, row.new_id) not in mapped
+            ),
+            key=lambda row: (row.old_id, row.address, repr(row.attribute_path)),
+        )
+    )
 
 
 def _path_value(value: FrozenObject | None, path: tuple[str, ...]) -> FrozenValue:
@@ -566,31 +857,47 @@ def _deferred(inputs: RekeyInputs) -> tuple[str, ...]:
 
 
 def _plan_rewrites(
-    inputs: RekeyInputs, mappings: tuple[IdMapping, ...]
+    inputs: RekeyInputs, mappings: tuple[IdMapping, ...], learned: tuple[LearnedId, ...]
 ) -> tuple[tuple[RekeyRewrite, ...], tuple[IdFinding, ...], IdMigrationPlan]:
     """Turn mapped ids into references, then rewrite what must stay literal.
 
     References follow generation's rules: the served schema decides which
     attributes can hold one, and the weakest edge of a cycle stays literal.
-    Every mapped id left after that still gets its new value.
+    A learned id belongs to an object no address manages, so it becomes a
+    data lookup by name where generation would write one. Every mapped or
+    learned id left after that still gets its new value.
     """
     module = inputs.module
     blocks = _block_addresses(module)
-    references = {
+    references: dict[str, IdReplacement] = {
         mapping.old_id: ReferenceReplacement(f"{mapping.address}.id", import_id=mapping.new_id)
         for mapping in mappings
         if mapping.address in blocks
     }
+    usable = {row.old_id: row.new_id for row in learned if not row.conflict}
+    targets = reference_targets(managed=(), objects=inputs.objects, schema=inputs.schema,
+                                module=module)
+    by_new_id = dict(targets.mapping)
+    by_lookup = dict(targets.lookups)
+    lookups = []
+    for old_id, new_id in sorted(usable.items()):
+        found = by_new_id.get(new_id)
+        if isinstance(found, ReferenceReplacement):
+            references[old_id] = ReferenceReplacement(found.expression, import_id=new_id)
+            if new_id in by_lookup:
+                lookups.append((old_id, by_lookup[new_id]))
     first = plan_references(
         module=module,
-        targets=ReferenceTargets(tuple(sorted(references.items())), (), frozenset()),
+        targets=ReferenceTargets(tuple(sorted(references.items())), tuple(lookups), frozenset()),
         schema=inputs.schema,
         owners=None,
-        data_path=None,
+        data_path=_data_path(module, {old_id for old_id, _ in lookups}),
     )
+    literals = {mapping.old_id: mapping.new_id for mapping in mappings}
+    literals.update(usable)
     second = plan_id_migration(
         reindex_module(module, first.candidates),
-        {mapping.old_id: LiteralReplacement(mapping.new_id) for mapping in mappings},
+        {old_id: LiteralReplacement(new_id) for old_id, new_id in literals.items()},
     )
     kept = {
         (finding.source_path, finding.owner, finding.attribute_path, finding.value): finding.reason
@@ -605,28 +912,35 @@ def _plan_rewrites(
             if rewrite.kind == "import_id"
             else kept.get(
                 (rewrite.source_path, rewrite.owner, rewrite.attribute_path, rewrite.old_id),
-                "not_referenceable",
+                "no_data_source"
+                if rewrite.old_id in usable and rewrite.old_id not in references
+                else "not_referenceable",
             ),
         )
         for rewrite in second.rewrites
     )
-    current = {item.object_id for item in inputs.objects}
-    current.update(
-        part for record in inputs.records for part in record.import_id.split(":")
-    )
+    current = set(_live_ids(inputs))
     current.update(
         object_id
         for _, value in inputs.plan.refreshed_state.resources
         if (object_id := _object_id(value))
     )
-    current.update(mapping.new_id for mapping in mappings)
-    old_ids = {mapping.old_id for mapping in mappings}
+    current.update(literals.values())
+    refreshed = {
+        address.absolute: value for address, value in inputs.plan.refreshed_state.resources
+    }
     # An unmapped id the controller still knows is a live literal, not a
-    # stale one, so only ids nothing knows any more are worth reporting.
+    # stale one, and so is one its own attribute reads back unchanged, such
+    # as a dynamic DNS login that happens to look like a UUID. Only ids
+    # nothing knows any more are worth reporting.
     left = tuple(
         finding
         for finding in second.findings
-        if finding.value in old_ids or finding.value not in current
+        if finding.value in literals
+        or (
+            finding.value not in current
+            and _at(refreshed.get(finding.owner), finding.attribute_path) != finding.value
+        )
     )
     candidates = dict(first.candidates)
     candidates.update(second.candidates)
@@ -637,12 +951,34 @@ def _plan_rewrites(
         not_found=(),
         candidates=tuple(sorted(candidates.items())),
     )
-    # The two passes index different bytes, but neither moves a line.
+    # The two passes index different bytes, but neither moves a line: data
+    # blocks are only ever appended.
     ordered = sorted(
         rewrites,
         key=lambda item: (item.rewrite.source_path, item.rewrite.line, item.rewrite.old_id),
     )
     return tuple(ordered), left, migration
+
+
+def _data_path(module: ModuleIndex, old_ids: set[str]) -> PurePosixPath | None:
+    """The first native source holding one of *old_ids*, where its lookup goes."""
+    for source in sorted(module.sources, key=lambda item: item.relative_path):
+        if source.active and source.hcl is not None and any(
+            old_id.encode() in source.source for old_id in old_ids
+        ):
+            return source.relative_path
+    return None
+
+
+def _at(value: FrozenValue, path: tuple[str | int, ...]) -> FrozenValue:
+    for part in path:
+        if isinstance(value, FrozenObject) and isinstance(part, str):
+            value = dict(value.items).get(part)
+        elif isinstance(value, tuple) and isinstance(part, int) and part < len(value):
+            value = value[part]
+        else:
+            return None
+    return value
 
 
 def _refusal_blocks(refusal: Refusal) -> bool:
