@@ -211,6 +211,87 @@ def parse_state_document(value: object) -> StateDocument:
     )
 
 
+def parse_pulled_state(value: object) -> StateDocument:
+    """Decode each instance's address, stored attributes and identity from raw state.
+
+    ``tofu show -json`` renders state through the installed provider's
+    schemas, and it refuses an instance stored under an older schema version
+    until a plan or apply has upgraded it. Raw state from ``tofu state pull``
+    needs no schema, so it still reads after a provider upgrade. Its
+    attributes are what the older provider stored, with one difference from
+    show -json: a dynamically typed value stays wrapped with its type, and
+    the UniFi provider declares none. Raw state keeps sensitivity as
+    attribute paths rather than a mask, so no mask is decoded. *value* is
+    None when there is no state yet.
+    """
+    if value is None:
+        return StateDocument(())
+    document = _mapping(value, "state", "document")
+    if document.get("version") != 4:
+        raise ExternalDocumentError("state", "version", "unsupported format version")
+    resources = document.get("resources", [])
+    if not isinstance(resources, list):
+        raise ExternalDocumentError("state", "resources", "invalid document")
+    values: dict[OpenTofuAddress, FrozenObject] = {}
+    identities: dict[OpenTofuAddress, FrozenObject] = {}
+    for raw_resource in resources:
+        resource = _mapping(raw_resource, "state", "resource")
+        instances = resource.get("instances")
+        if not isinstance(instances, list):
+            raise ExternalDocumentError("state", "instances", "invalid document")
+        for raw_instance in instances:
+            instance = _mapping(raw_instance, "state", "instance")
+            address = _pulled_address(resource, instance)
+            if address in values:
+                raise ExternalDocumentError("state", "address", "invalid document")
+            values[address] = _frozen_object(instance.get("attributes"), "state", "attributes")
+            identity = _optional_identity(instance.get("identity"), "state")
+            if identity is not None:
+                identities[address] = identity
+    ordered = sorted(values)
+    return StateDocument(
+        tuple((address, values[address]) for address in ordered),
+        identities=tuple(
+            (address, identities[address]) for address in ordered if address in identities
+        ),
+    )
+
+
+def _pulled_address(
+    resource: Mapping[str, object], instance: Mapping[str, object]
+) -> OpenTofuAddress:
+    module = resource.get("module")
+    mode = resource.get("mode")
+    resource_type = resource.get("type")
+    name = resource.get("name")
+    index = instance.get("index_key")
+    deposed = instance.get("deposed")
+    # Any other field of the wrong type renders an address that either fails
+    # to parse or parses back to different fields, both refused below.
+    if mode not in {"managed", "data"} or (deposed is not None and not isinstance(deposed, str)):
+        raise ExternalDocumentError("state", "address", "invalid document")
+    # OpenTofu prints a string key's non-ASCII characters as they are.
+    key = json.dumps(index, ensure_ascii=False)  # noqa: E501  # pragma: no mutate — equivalent: None is as falsy as False
+    absolute = "".join((
+        "" if module is None else f"{module}.",
+        "data." if mode == "data" else "",
+        f"{resource_type}.{name}",
+        "" if index is None else f"[{key}]",
+    ))
+    try:
+        parsed = parse_opentofu_address(absolute, deposed=deposed)
+    except ValueError as error:
+        raise ExternalDocumentError("state", "address", "invalid document") from error
+    if (parsed.module, parsed.resource_type, parsed.name, parsed.index) != (
+        module,
+        resource_type,
+        name,
+        index,
+    ):
+        raise ExternalDocumentError("state", "address", "invalid document")
+    return parsed
+
+
 def parse_provider_schema(value: object) -> ProviderSchema:
     """Decode resource schema objects while ignoring provider JSON minor extensions."""
     _, document = validate_document_header(value, kind="provider_schema")

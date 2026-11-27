@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rewrote the network's `firewall_zone_id` to point at the zone, and OpenTofu
   rejected the module with `Error: Cycle`. The id now stays literal, takes the
   new value, and the receipt reports it with the reason `reference_cycle`.
+- `rekey` runs right after a provider upgrade. It read state through
+  `tofu show -json`, which refuses state an older provider release stored
+  under an earlier schema version until a plan or apply upgrades it, and on
+  a Network 11 site the stale ids block both. A site whose state came from
+  0.101.2, which stored `unifi_device` at schema version 2, could not run
+  `rekey` at all. It now reads raw state with `tofu state pull`.
 
 ## [0.10.2] - 2026-09-26
 

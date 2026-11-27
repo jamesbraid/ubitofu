@@ -853,10 +853,16 @@ def test_only_object_ids_of_rekeyable_types_are_mapped(tmp_path: Path) -> None:
     assert plan_rekey(inputs).mappings == ()
 
 
+# What `tofu state pull` printed for state.json's resources. Its policy,
+# network and WLAN are stored under schema version 0, behind the version 1 the
+# provider now serves, so `tofu show -json` would refuse to render them.
+_PULLED = _json("state.pull.json")
+
+
 def _runner(
     tmp_path: Path,
     plans: list[tuple[int, tuple[PlanDiagnostic, ...]]],
-    state: object = None,
+    state: object = _PULLED,
 ) -> tuple[list[tuple[str, object]], SimpleNamespace]:
     calls: list[tuple[str, object]] = []
 
@@ -875,7 +881,7 @@ def _runner(
     return calls, SimpleNamespace(
         plan_path=tmp_path / "private.tfplan",
         plan_diagnostics=plan_diagnostics,
-        show_state_json=lambda: _json("state.json") if state is None else state,
+        pull_state=lambda: state,
         show_json=show_json,
         providers_schema=lambda: json.loads(
             (_FIXTURES / "references" / "schema.json").read_text()
@@ -923,7 +929,10 @@ def test_collection_plans_again_around_the_refused_addresses(
         sorted(_records(), key=lambda item: (item.resource_type, item.import_id))
     )
     assert inputs.objects == _objects()
-    assert inputs.state == parse_state_document(_json("state.json"))
+    # Everything show -json would have said, except the sensitivity masks
+    # raw state does not hold and rekey never reads.
+    shown = parse_state_document(_json("state.json"))
+    assert inputs.state == replace(shown, sensitive_values=())
     assert inputs.plan == parse_plan_document(_json("rehomed.plan.json"))
     assert inputs.schema == _SCHEMA
     assert len(inputs.controller_digest) == 64
@@ -937,7 +946,7 @@ def test_collection_without_a_refusal_plans_once(
 ) -> None:
     """Catches a clean plan being planned twice, or an empty state failing to parse."""
     _enumerated(monkeypatch)
-    calls, runner = _runner(tmp_path, [(2, ())], state={"format_version": "1.0"})
+    calls, runner = _runner(tmp_path, [(2, ())], state=None)
 
     inputs = collect_rekey_inputs(controller=_CONTROLLER, runner=runner, workdir=tmp_path)  # type: ignore[arg-type]
 

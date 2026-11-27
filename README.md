@@ -168,6 +168,10 @@ old ids. Preview the migration first:
 ubitofu rekey --config config.toml
 ```
 
+Install the provider release that supports Network 11 before running it.
+`rekey` reads state with `tofu state pull`, so state an older release wrote
+does not have to be upgraded first.
+
 `rekey` plans with refresh and maps each old id to its new one. The provider
 re-homes most objects itself, which the plan reports as drift whose `id`
 changed. It refuses an object it cannot re-home to exactly one object, such

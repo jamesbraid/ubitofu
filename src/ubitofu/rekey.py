@@ -59,7 +59,7 @@ from .tofu_json import (
     PlanDiagnostic,
     parse_plan_document,
     parse_provider_schema,
-    parse_state_document,
+    parse_pulled_state,
 )
 from .tofu_runner import TofuRunner
 from .values import FrozenObject, FrozenValue, freeze_value
@@ -189,9 +189,11 @@ def collect_rekey_inputs(
     if plan_path is None:
         raise ValueError("id migration plan path is not runtime-owned")
     module = index_effective_module(workdir=workdir)
-    raw_state = runner.show_state_json()
-    # An empty state has no values section; there is nothing to migrate.
-    state = parse_state_document(raw_state) if "values" in raw_state else StateDocument(())
+    # Raw state, because the provider that wrote it may be older than the
+    # one installed, and rendering state through the new provider's schemas
+    # fails until a plan or apply upgrades it. A refused object is never
+    # upgraded, and its stored values are the ones its natural key needs.
+    state = parse_pulled_state(runner.pull_state())
     exit_code, diagnostics = runner.plan_diagnostics(out=plan_path)
     refused: tuple[str, ...] = ()
     if exit_code == 1:

@@ -1498,7 +1498,7 @@ class _Runner:
     def providers_schema(self):
         return _NETWORK_SCHEMA
 
-    def show_state_json(self):
+    def pull_state(self):
         raise AssertionError("collector must not query current backend state")
 
 

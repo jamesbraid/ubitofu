@@ -22,6 +22,7 @@ from ubitofu.reconcile_snapshot import normalize_reconcile_snapshot
 from ubitofu.tofu_json import (
     parse_plan_document,
     parse_provider_schema,
+    parse_pulled_state,
     parse_state_document,
     validate_document_header,
 )
@@ -1130,3 +1131,208 @@ def test_plan_diagnostics_reject_malformed_messages(line, field, reason):
     with pytest.raises(ExternalDocumentError) as caught:
         parse_plan_diagnostics(line)
     assert (caught.value.kind, caught.value.field, caught.value.reason) == ("plan", field, reason)
+
+
+def _pulled(*resources):
+    return {
+        "version": 4,
+        "terraform_version": "1.12.0",
+        "serial": 1,
+        "lineage": "8d3b1c55-0e2f-4b8e-9b3a-6f1d2c4e5a70",
+        "outputs": {},
+        "resources": list(resources),
+    }
+
+
+def _pulled_resource(instances, **fields):
+    return {
+        "mode": "managed",
+        "type": "unifi_network",
+        "name": "lan",
+        "provider": 'provider["registry.terraform.io/jamesbraid/unifi"]',
+        "instances": instances,
+        **fields,
+    }
+
+
+def test_pulled_state_reads_instances_stored_under_any_schema_version():
+    """Catches raw state being held to the installed provider's schema versions.
+
+    0.101.2 stored unifi_device under schema version 2, and later releases
+    serve version 3, which is exactly what `tofu show -json` refuses.
+    """
+    state = parse_pulled_state(_pulled(
+        _pulled_resource(
+            [{
+                "schema_version": 2,
+                "attributes": {"id": "a1", "name": "LAN"},
+                "sensitive_attributes": [],
+                "identity_schema_version": 0,
+                "identity": {"id": "a1"},
+            }],
+            type="unifi_device",
+            name="basement_lab",
+        ),
+        _pulled_resource(
+            [{"schema_version": 0, "attributes": {"id": "z1"}}],
+            mode="data",
+            type="unifi_firewall_zone",
+            name="internal",
+        ),
+    ))
+
+    device = parse_opentofu_address("unifi_device.basement_lab")
+    assert state.resources == (
+        (
+            parse_opentofu_address("data.unifi_firewall_zone.internal"),
+            FrozenObject((("id", "z1"),)),
+        ),
+        (device, FrozenObject((("id", "a1"), ("name", "LAN")))),
+    )
+    assert state.sensitive_values == ()
+    assert state.identities == ((device, FrozenObject((("id", "a1"),))),)
+
+
+def test_pulled_state_builds_the_address_show_json_would_name():
+    """Catches an index or module path rendered differently from OpenTofu's own."""
+    state = parse_pulled_state(_pulled(
+        _pulled_resource(
+            [{"index_key": 0, "attributes": {}}, {"index_key": 'näme "q"', "attributes": {}}],
+            module='module.site["eu"]',
+        ),
+        _pulled_resource([{"attributes": {}}, {"deposed": "00aa", "attributes": {}}]),
+    ))
+
+    assert [(address.absolute, address.deposed) for address, _ in state.resources] == [
+        ('module.site["eu"].unifi_network.lan["näme \\"q\\""]', None),
+        ('module.site["eu"].unifi_network.lan[0]', None),
+        ("unifi_network.lan", None),
+        ("unifi_network.lan", "00aa"),
+    ]
+    assert [address.index for address, _ in state.resources] == ['näme "q"', 0, None, None]
+
+
+def test_pulled_state_without_state_or_resources_is_empty():
+    """Catches a workdir with no state yet failing rekey."""
+    document = _pulled()
+    del document["resources"]
+
+    assert parse_pulled_state(None).resources == ()
+    assert parse_pulled_state(_pulled()).resources == ()
+    assert parse_pulled_state(document).resources == ()
+
+
+@pytest.mark.parametrize(
+    ("document", "field", "reason"),
+    [
+        ([], "document", "invalid document"),
+        ({"resources": []}, "version", "unsupported format version"),
+        ({"version": 3, "resources": []}, "version", "unsupported format version"),
+        ({"version": "4", "resources": []}, "version", "unsupported format version"),
+        ({"version": 4, "resources": {}}, "resources", "invalid document"),
+        (_pulled("x"), "resource", "invalid document"),
+        (
+            _pulled({"mode": "managed", "type": "t", "name": "n"}),
+            "instances",
+            "invalid document",
+        ),
+        (_pulled(_pulled_resource({})), "instances", "invalid document"),
+        (_pulled(_pulled_resource(["x"])), "instance", "invalid document"),
+        (_pulled(_pulled_resource([{}])), "attributes", "invalid document"),
+        (_pulled(_pulled_resource([{"attributes": []}])), "attributes", "invalid document"),
+        (
+            _pulled(_pulled_resource([{"attributes": {}, "identity": "x"}])),
+            "identity",
+            "invalid document",
+        ),
+        (
+            _pulled(_pulled_resource([{"attributes": {}}, {"attributes": {}}])),
+            "address",
+            "invalid document",
+        ),
+    ],
+)
+def test_pulled_state_rejects_malformed_documents(document, field, reason):
+    with pytest.raises(ExternalDocumentError) as caught:
+        parse_pulled_state(document)
+    assert (caught.value.kind, caught.value.field, caught.value.reason) == (
+        "state",
+        field,
+        reason,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "instance"),
+    [
+        ({"module": 1}, {}),
+        ({"module": ""}, {}),
+        ({"module": "module.a.data"}, {}),
+        ({"module": "data"}, {}),
+        ({"mode": "list"}, {}),
+        ({"type": None}, {}),
+        ({"name": 1}, {}),
+        ({"name": "lan[0]"}, {}),
+        ({"name": "lan.x"}, {}),
+        ({}, {"index_key": 1.5}),
+        ({}, {"index_key": True}),
+        ({}, {"index_key": -1}),
+        ({}, {"deposed": 1}),
+    ],
+)
+def test_pulled_state_rejects_fields_that_do_not_make_one_address(fields, instance):
+    """Catches an instance landing on an address other than the one state names."""
+    document = _pulled(_pulled_resource([{"attributes": {}, **instance}], **fields))
+
+    with pytest.raises(ExternalDocumentError) as caught:
+        parse_pulled_state(document)
+    assert (caught.value.kind, caught.value.field, caught.value.reason) == (
+        "state",
+        "address",
+        "invalid document",
+    )
+
+
+@pytest.mark.skipif(shutil.which("tofu") is None, reason="OpenTofu is not installed")
+def test_installed_opentofu_state_pull_matches_show_json(tmp_path):
+    """Catches the raw-state reader disagreeing with OpenTofu on an address or value."""
+    (tmp_path / "main.tf").write_text(
+        'terraform { required_version = ">= 1.12.0" }\n'
+        'resource "terraform_data" "counted" {\n'
+        "  count = 2\n"
+        '  input = { n = count.index, tags = ["x"] }\n'
+        "}\n"
+        'resource "terraform_data" "each" {\n'
+        '  for_each = toset(["a", "b c"])\n'
+        "  input    = each.key\n"
+        "}\n"
+    )
+
+    def run(*arguments):
+        return subprocess.run(
+            ("tofu", *arguments),
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    run("init", "-backend=false", "-input=false")
+    run("apply", "-input=false", "-auto-approve")
+
+    pulled = parse_pulled_state(json.loads(run("state", "pull")))
+    shown = parse_state_document(json.loads(run("show", "-json")))
+
+    def ids(state):
+        return [
+            (address, dict(values.items)["id"]) for address, values in state.resources
+        ]
+
+    assert len(pulled.resources) == 4
+    assert ids(pulled) == ids(shown)
+    assert pulled.identities == shown.identities
+    # Raw state keeps a dynamically typed value wrapped with its type, where
+    # show -json unwraps it. The UniFi provider declares no dynamic attribute.
+    raw_input = dict(pulled.resources[0][1].items)["input"]
+    assert isinstance(raw_input, FrozenObject)
+    assert dict(raw_input.items)["value"] == dict(shown.resources[0][1].items)["input"]

@@ -13,7 +13,7 @@ from .errors import ExternalDocumentError, TofuExecutionError
 from .tofu_json import PlanDiagnostic, parse_plan_diagnostics, validate_document_header
 
 # Guard by MUTATION, not by "not-plan". Read-only inspection (show, state
-# list/show, providers schema, output) is allowed — incremental mode needs it.
+# list/show/pull, providers schema, output) is allowed — incremental mode needs it.
 FORBIDDEN_COMMANDS = frozenset(
     {"apply", "destroy", "import", "taint", "untaint", "force-unlock", "refresh"}
 )  # refresh writes state
@@ -148,8 +148,21 @@ class TofuRunner:
     def show_json(self, plan_file: Path) -> dict[str, Any]:
         return self._json_document(["show", "-json", str(plan_file)], kind="plan")
 
-    def show_state_json(self) -> dict[str, Any]:
-        return self._json_document(["show", "-json"], kind="state")
+    def pull_state(self) -> object:
+        """Read raw state, which needs no provider schema; None when there is none.
+
+        ``show -json`` would render state through the installed provider and
+        fail on anything an older provider release stored, and only a plan or
+        apply upgrades it. ``state pull`` only reads.
+        """
+        proc = self._run(["state", "pull"])
+        if not proc.stdout.strip():
+            return None
+        try:
+            value: object = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise ExternalDocumentError("state", "json", "malformed JSON") from exc
+        return value
 
     def providers_schema(self) -> dict[str, Any]:
         return self._json_document(["providers", "schema", "-json"], kind="provider_schema")

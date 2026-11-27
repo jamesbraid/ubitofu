@@ -244,6 +244,39 @@ def test_show_json_parses(tmp_path):
     assert calls == [["tofu", "show", "-json", str(supplied)]]
 
 
+@pytest.mark.parametrize(
+    ("stdout", "expected"),
+    [
+        ('{"version":4,"resources":[]}\n', {"version": 4, "resources": []}),
+        ("", None),
+        (" \n", None),
+    ],
+)
+def test_pull_state_reads_raw_state_without_rendering_it(tmp_path, stdout, expected):
+    """Catches state being read through show -json, or an absent state failing."""
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    assert TofuRunner(workdir=tmp_path, _runner=run).pull_state() == expected
+    assert calls == [["tofu", "state", "pull"]]
+
+
+def test_pull_state_rejects_malformed_json(tmp_path):
+    def run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, stdout="{", stderr="")
+
+    with pytest.raises(ExternalDocumentError) as caught:
+        TofuRunner(workdir=tmp_path, _runner=run).pull_state()
+    assert (caught.value.kind, caught.value.field, caught.value.reason) == (
+        "state",
+        "json",
+        "malformed JSON",
+    )
+
+
 def test_is_clean_maps_exit_codes(tmp_path):
     r = TofuRunner(workdir=tmp_path, _runner=_fake_run([]))
     assert r.is_clean(0) is True
@@ -265,7 +298,7 @@ def test_run_raises_on_error_exit(tmp_path):
         ("plan", (), 1),
         ("plan", (), 3),
         ("show_json", ("tf.plan",), 2),
-        ("show_state_json", (), 2),
+        ("pull_state", (), 2),
         ("providers_schema", (), 2),
     ],
 )

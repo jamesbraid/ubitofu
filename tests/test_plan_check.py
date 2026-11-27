@@ -56,7 +56,7 @@ class RecordingRunner:
     def plan(self, **_kwargs: object) -> int:
         raise AssertionError("saved-plan check must not create a plan")
 
-    def show_state_json(self) -> dict[str, object]:
+    def pull_state(self) -> dict[str, object]:
         raise AssertionError("saved-plan check must not read current backend state")
 
 
