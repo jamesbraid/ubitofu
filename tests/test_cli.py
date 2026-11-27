@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import ubitofu.cli as cli
-from ubitofu.errors import ControllerResponseError
+from ubitofu.errors import ControllerResponseError, ReceiptPathError, render_safe_error
 from ubitofu.outcomes import CommandOutcome, OutcomeItem
 from ubitofu.values import freeze_value
 
@@ -360,6 +360,29 @@ def test_output_file_uses_the_same_outcome_and_format(monkeypatch, tmp_path):
     ) == 0
     assert output.stat().st_mode & 0o777 == 0o600
     assert b'"command":"inspect"' in output.read_bytes()
+
+
+def test_output_through_a_symlinked_parent_names_the_parent(monkeypatch, tmp_path, capsys):
+    """Catches macOS `--output /tmp/x.json` failing as an unexpected internal error."""
+    monkeypatch.setattr(cli.pipeline, "run_inspect", lambda **kwargs: _outcome("inspect"))
+    (tmp_path / "real").mkdir()
+    linked = tmp_path / "linked"
+    linked.symlink_to(tmp_path / "real", target_is_directory=True)
+    output = linked / "receipt.json"
+
+    assert cli.main(
+        ["inspect", "--config", str(_config(tmp_path)), "--format", "json",
+         "--output", str(output)]
+    ) == 1
+    expected = ReceiptPathError(
+        "output", str(output), str(linked), component="parent",
+        owner_uid=tmp_path.stat().st_uid, problem="symlink",
+    )
+    error = capsys.readouterr().err
+    assert error == f"ubitofu: {render_safe_error(expected)}\n"
+    assert error.startswith("ubitofu: unsafe receipt output ")
+    assert "is a symlink" in error
+    assert not (tmp_path / "real" / "receipt.json").exists()
 
 
 def test_reporting_failure_maps_to_operational_exit(monkeypatch, tmp_path, capsys):

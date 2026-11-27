@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from ubitofu.errors import UbitofuError
+from ubitofu.errors import ReceiptPathError, UbitofuError
 from ubitofu.values import freeze_value
 
 # Generation and reconciliation name every input a preview consumed,
@@ -1010,14 +1010,93 @@ def test_emit_output_rejects_owner_mismatch(tmp_path: Path, monkeypatch) -> None
         return result
 
     monkeypatch.setattr(outcomes.os, "lstat", foreign_owner)
-    with pytest.raises(UbitofuError):
-        outcomes.emit_output(
+    uid = tmp_path.stat().st_uid
+    error = _emit(destination, tmp_path)
+    assert error == _refused("output", destination, destination, "receipt", "owner", uid, uid + 1)
+
+
+def _refused(direction, receipt: Path, path: Path, component, problem, uid, found=0):
+    return ReceiptPathError(
+        direction, str(receipt), str(path), component=component, owner_uid=uid,
+        problem=problem, found=found,
+    )
+
+
+def _emit(destination: Path, owner_root: Path) -> ReceiptPathError:
+    from ubitofu.outcomes import emit_output
+
+    with pytest.raises(ReceiptPathError) as caught:
+        emit_output(
             _outcome(),
             format="json",
             output=str(destination),
             stdout=io.StringIO(),
-            owner_root=tmp_path,
+            owner_root=owner_root,
         )
+    return caught.value
+
+
+def test_emit_output_names_the_symlinked_parent_and_the_resolved_path(tmp_path: Path) -> None:
+    """Catches macOS /tmp-style symlinked parents failing as an internal error."""
+    real = tmp_path / "real"
+    real.mkdir()
+    linked = tmp_path / "linked"
+    linked.symlink_to(real, target_is_directory=True)
+    destination = linked / "nested" / "receipt.json"
+    (real / "nested").mkdir()
+    uid = tmp_path.stat().st_uid
+
+    error = _emit(destination, tmp_path)
+
+    assert error == _refused("output", destination, linked, "parent", "symlink", uid)
+    assert list(real.rglob("*")) == [real / "nested"]
+
+
+def test_emit_output_names_a_parent_that_is_missing_or_not_a_directory(tmp_path: Path) -> None:
+    uid = tmp_path.stat().st_uid
+    plain = tmp_path / "plain"
+    plain.write_text("x", encoding="ascii")
+    assert _emit(plain / "receipt.json", tmp_path) == _refused(
+        "output", plain / "receipt.json", plain, "parent", "type", uid
+    )
+    missing = tmp_path / "missing" / "receipt.json"
+    assert _emit(missing, tmp_path) == _refused(
+        "output", missing, missing.parent, "parent", "unreadable", uid
+    )
+
+
+def test_emit_output_names_a_symlinked_or_special_destination(tmp_path: Path) -> None:
+    uid = tmp_path.stat().st_uid
+    target = tmp_path / "target.json"
+    target.write_text("target", encoding="ascii")
+    destination = tmp_path / "receipt.json"
+    destination.symlink_to(target)
+    assert _emit(destination, tmp_path) == _refused(
+        "output", destination, destination, "receipt", "symlink", uid
+    )
+    assert target.read_text(encoding="ascii") == "target"
+    fifo = tmp_path / "receipt.fifo"
+    os.mkfifo(fifo)
+    assert _emit(fifo, tmp_path) == _refused("output", fifo, fifo, "receipt", "type", uid)
+
+
+def test_emit_output_names_a_workdir_that_is_not_a_directory(tmp_path: Path) -> None:
+    workdir = tmp_path / "module"
+    workdir.write_text("x", encoding="ascii")
+    destination = tmp_path / "receipt.json"
+    assert _emit(destination, workdir) == _refused(
+        "output", destination, workdir, "workdir", "type", workdir.stat().st_uid
+    )
+
+
+def test_emit_output_resolves_a_relative_destination_against_cwd(
+    tmp_path: Path, monkeypatch
+) -> None:
+    linked = tmp_path / "linked"
+    linked.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    error = _emit(Path("linked/receipt.json"), tmp_path)
+    assert (error.receipt, error.path) == (str(linked / "receipt.json"), str(linked))
 
 
 def test_emit_output_uses_explicit_workdir_owner_instead_of_process_cwd(
@@ -1102,16 +1181,36 @@ def test_emit_output_rechecks_destination_before_replace_and_cleans_temporary(
         os.replace(replacement, destination)
 
     monkeypatch.setattr(outcomes, "_write_all", replace_destination)
-    with pytest.raises(UbitofuError):
-        outcomes.emit_output(
-            _outcome(),
-            format="json",
-            output=str(destination),
-            stdout=io.StringIO(),
-            owner_root=tmp_path,
-        )
+    assert _emit(destination, tmp_path) == _refused(
+        "output", destination, destination, "receipt", "changed", tmp_path.stat().st_uid
+    )
     assert destination.read_bytes() == b"newer editor output\n"
     assert list(tmp_path.glob(".receipt.json.ubitofu-*.tmp")) == []
+
+
+@pytest.mark.parametrize("recreate", [True, False])
+def test_emit_output_rechecks_parents_before_replace(
+    tmp_path: Path, monkeypatch, recreate
+) -> None:
+    """Catches a parent directory swapped or removed while the receipt is written."""
+    from ubitofu import outcomes
+
+    parent = tmp_path / "out"
+    parent.mkdir()
+    destination = parent / "receipt.json"
+    original_write_all = outcomes._write_all
+
+    def move_parent(fd: int, content: bytes) -> None:
+        original_write_all(fd, content)
+        parent.rename(tmp_path / "moved")
+        if recreate:
+            parent.mkdir()
+
+    monkeypatch.setattr(outcomes, "_write_all", move_parent)
+    assert _emit(destination, tmp_path) == _refused(
+        "output", destination, parent, "parent", "changed", tmp_path.stat().st_uid
+    )
+    assert not destination.exists()
 
 
 def test_emit_output_reports_directory_fsync_failure_after_replace(
@@ -1245,3 +1344,144 @@ def test_rekey_payload_requires_every_section() -> None:
 
     with pytest.raises(ValueError, match="^unsupported public outcome payload$"):
         _rekey_outcome(payload)
+
+
+def _read_refused(path: Path, owner_root: Path) -> ReceiptPathError:
+    from ubitofu.outcomes import read_receipt_file
+
+    with pytest.raises(ReceiptPathError) as caught:
+        read_receipt_file(path, owner_root=owner_root)
+    return caught.value
+
+
+def _private(path: Path, content: bytes) -> Path:
+    path.write_bytes(content)
+    path.chmod(0o600)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("kind", "problem", "found"),
+    [
+        ("symlink", "symlink", 0),
+        ("missing", "unreadable", 0),
+        ("fifo", "type", 0),
+        ("public", "mode", 0o644),
+        ("empty", "size", 0),
+        ("oversized", "size", 128 * 1024 + 1),
+    ],
+)
+def test_read_receipt_file_names_what_is_wrong_with_the_receipt(
+    tmp_path: Path, kind, problem, found
+) -> None:
+    """Catches a refused baseline receipt rendering as an internal error."""
+    receipt = tmp_path / "before.json"
+    if kind == "symlink":
+        receipt.symlink_to(_private(tmp_path / "target.json", b"{}"))
+    elif kind == "fifo":
+        os.mkfifo(receipt, 0o600)
+    elif kind == "public":
+        _private(receipt, b"{}").chmod(0o644)
+    elif kind == "empty":
+        _private(receipt, b"")
+    elif kind == "oversized":
+        _private(receipt, b"x" * (128 * 1024 + 1))
+    assert _read_refused(receipt, tmp_path) == _refused(
+        "input", receipt, receipt, "receipt", problem, tmp_path.stat().st_uid, found
+    )
+
+
+@pytest.mark.parametrize("size", [1, 128 * 1024])
+def test_read_receipt_file_accepts_the_smallest_and_largest_receipt(
+    tmp_path: Path, size
+) -> None:
+    from ubitofu.outcomes import read_receipt_file
+
+    receipt = _private(tmp_path / "before.json", b"x" * size)
+    assert read_receipt_file(receipt, owner_root=tmp_path) == b"x" * size
+
+
+def test_read_receipt_file_names_a_foreign_owner(tmp_path: Path, monkeypatch) -> None:
+    from ubitofu import outcomes
+
+    receipt = _private(tmp_path / "before.json", b"{}")
+    actual_fstat = outcomes.os.fstat
+
+    def foreign(fd):
+        values = list(actual_fstat(fd))
+        values[4] += 1
+        return os.stat_result(values)
+
+    monkeypatch.setattr(outcomes.os, "fstat", foreign)
+    uid = tmp_path.stat().st_uid
+    assert _read_refused(receipt, tmp_path) == _refused(
+        "input", receipt, receipt, "receipt", "owner", uid, uid + 1
+    )
+
+
+def test_read_receipt_file_names_a_symlinked_parent_and_a_file_workdir(tmp_path: Path) -> None:
+    uid = tmp_path.stat().st_uid
+    (tmp_path / "real").mkdir()
+    linked = tmp_path / "linked"
+    linked.symlink_to(tmp_path / "real", target_is_directory=True)
+    receipt = linked / "before.json"
+    _private(receipt, b"{}")
+    assert _read_refused(receipt, tmp_path) == _refused(
+        "input", receipt, linked, "parent", "symlink", uid
+    )
+    workdir = _private(tmp_path / "module", b"x")
+    plain = _private(tmp_path / "before.json", b"{}")
+    assert _read_refused(plain, workdir) == _refused(
+        "input", plain, workdir, "workdir", "type", uid
+    )
+
+
+@pytest.mark.parametrize(
+    "change", ["read_error", "replace", "remove", "parent_mode", "parent_gone"]
+)
+def test_read_receipt_file_names_what_changed_while_reading(
+    tmp_path: Path, monkeypatch, change
+) -> None:
+    """Catches a receipt or its parent swapped between validation and use."""
+    from ubitofu import outcomes
+
+    parent = tmp_path / "in"
+    parent.mkdir(mode=0o700)
+    receipt = _private(parent / "before.json", b"{}")
+    actual_read = outcomes.os.read
+    actual_lstat = outcomes.os.lstat
+    gone: list[Path] = []
+    fired: list[str] = []
+
+    def interfere(fd, size):
+        if change == "read_error":
+            raise OSError("synthetic read failure")
+        if fired:
+            return actual_read(fd, size)
+        fired.append(change)
+        if change == "replace":
+            _private(parent / "next.json", b"{}").replace(receipt)
+        elif change == "remove":
+            receipt.unlink()
+        elif change == "parent_mode":
+            parent.chmod(0o755)
+        else:
+            gone.append(parent)
+        return actual_read(fd, size)
+
+    def lstat(path):
+        if Path(path) in gone:
+            raise FileNotFoundError(path)
+        return actual_lstat(path)
+
+    monkeypatch.setattr(outcomes.os, "read", interfere)
+    monkeypatch.setattr(outcomes.os, "lstat", lstat)
+    uid = tmp_path.stat().st_uid
+    expected = {
+        "read_error": _refused("input", receipt, receipt, "receipt", "unreadable", uid),
+        "replace": _refused("input", receipt, receipt, "receipt", "changed", uid),
+        "remove": _refused("input", receipt, receipt, "receipt", "changed", uid),
+        "parent_mode": _refused("input", receipt, parent, "parent", "changed", uid),
+        "parent_gone": _refused("input", receipt, parent, "parent", "changed", uid),
+    }[change]
+    assert _read_refused(receipt, tmp_path) == expected

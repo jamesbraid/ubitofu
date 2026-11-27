@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.ubitofu/` recreates the directory with mode 755 on checkout. The error
   now names the path, the mode, the owner it expects and the command that
   fixes it.
+- A refused `--output` receipt path, or a refused baseline for
+  `health compare --before`, is reported as one instead of as an unexpected
+  internal error. On macOS `/tmp` is a symlink to `/private/tmp`, so
+  `--output /tmp/x.json` failed with no cause. The error now names the path,
+  what is wrong with it, such as a symlinked parent directory, a wrong owner
+  or a wrong mode, and the fix. For a symlinked parent it suggests passing
+  `$(realpath DIR)/FILE`.
 - The unexpected internal error no longer says to rerun with debug logging.
   ubitofu has no such mode.
 

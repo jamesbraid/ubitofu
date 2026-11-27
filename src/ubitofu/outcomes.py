@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -17,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import IO, Literal, cast
 
-from .errors import UbitofuError
+from .errors import ReceiptPathComponent, ReceiptPathError, ReceiptPathProblem, UbitofuError
 from .reconcile_model import ControllerObject
 from .values import FrozenObject, FrozenValue, freeze_value
 
@@ -683,8 +684,19 @@ def read_receipt_file(path: Path, *, owner_root: Path) -> bytes:
     destination = path if path.is_absolute() else Path.cwd() / path
     owner = owner_root.resolve(strict=True).lstat()
     if stat.S_ISLNK(owner.st_mode) or not stat.S_ISDIR(owner.st_mode):
-        raise UbitofuError("unsafe receipt input")
-    parents = _capture_output_parents(destination.parent)
+        raise _unsafe_receipt(
+            "input", destination, owner_root, "workdir", "type", owner_uid=owner.st_uid
+        )
+    parents = _capture_output_parents(
+        destination.parent, direction="input", receipt=destination, owner_uid=owner.st_uid
+    )
+
+    def unsafe(problem: ReceiptPathProblem, found: int = 0) -> ReceiptPathError:
+        return _unsafe_receipt(
+            "input", destination, destination, "receipt", problem,
+            owner_uid=owner.st_uid, found=found,
+        )
+
     flags = (
         os.O_RDONLY
         | getattr(os, "O_CLOEXEC", 0)
@@ -694,17 +706,18 @@ def read_receipt_file(path: Path, *, owner_root: Path) -> bytes:
     try:
         fd = os.open(destination, flags)
     except OSError as exc:
-        raise UbitofuError("unsafe receipt input") from exc
+        # O_NOFOLLOW refuses a symlink with ELOOP.
+        raise unsafe("symlink" if exc.errno == errno.ELOOP else "unreadable") from exc
     try:
         before = _file_facts(os.fstat(fd))
-        if (
-            not stat.S_ISREG(before.mode)
-            or before.uid != owner.st_uid
-            or stat.S_IMODE(before.mode) != 0o600
-            or before.size <= 0
-            or before.size > _MAX_RECEIPT_BYTES
-        ):
-            raise UbitofuError("unsafe receipt input")
+        if not stat.S_ISREG(before.mode):
+            raise unsafe("type")
+        if before.uid != owner.st_uid:
+            raise unsafe("owner", before.uid)
+        if stat.S_IMODE(before.mode) != 0o600:
+            raise unsafe("mode", stat.S_IMODE(before.mode))
+        if before.size <= 0 or before.size > _MAX_RECEIPT_BYTES:
+            raise unsafe("size", before.size)
         chunks: list[bytes] = []
         remaining = _MAX_RECEIPT_BYTES + 1
         while remaining:
@@ -716,23 +729,48 @@ def read_receipt_file(path: Path, *, owner_root: Path) -> bytes:
         content = b"".join(chunks)
         after = _file_facts(os.fstat(fd))
     except OSError as exc:
-        raise UbitofuError("unsafe receipt input") from exc
+        raise unsafe("unreadable") from exc
     finally:
         os.close(fd)
     try:
         reopened = _file_facts(os.lstat(destination))
     except OSError as exc:
-        raise UbitofuError("unsafe receipt input") from exc
+        raise unsafe("changed") from exc
     if before != after or before != reopened or len(content) != before.size:
-        raise UbitofuError("unsafe receipt input")
+        raise unsafe("changed")
     for parent, expected in parents:
         try:
             actual = _directory_facts(os.lstat(parent))
         except OSError as exc:
-            raise UbitofuError("unsafe receipt input") from exc
+            raise _unsafe_receipt(
+                "input", destination, parent, "parent", "changed", owner_uid=owner.st_uid
+            ) from exc
         if actual != expected:
-            raise UbitofuError("unsafe receipt input")
+            raise _unsafe_receipt(
+                "input", destination, parent, "parent", "changed", owner_uid=owner.st_uid
+            )
     return content
+
+
+def _unsafe_receipt(
+    direction: Literal["input", "output"],
+    receipt: Path,
+    path: Path,
+    component: ReceiptPathComponent,
+    problem: ReceiptPathProblem,
+    *,
+    owner_uid: int,
+    found: int = 0,
+) -> ReceiptPathError:
+    return ReceiptPathError(
+        direction,
+        str(receipt),
+        str(path),
+        component=component,
+        owner_uid=owner_uid,
+        problem=problem,
+        found=found,
+    )
 
 
 def _receipt_document(envelope: ReceiptEnvelope) -> dict[str, object]:
@@ -1254,28 +1292,49 @@ def _write_receipt_file(destination: Path, content: bytes, *, owner_root: Path) 
 
 def _capture_output_target(destination: Path, *, owner_root: Path) -> _OutputTarget:
     absolute = destination if destination.is_absolute() else Path.cwd() / destination
-    owner_uid = _owner_uid(owner_root)
-    parents = _capture_output_parents(absolute.parent)
+    owner_uid = _owner_uid(owner_root, receipt=absolute)
+    parents = _capture_output_parents(
+        absolute.parent, direction="output", receipt=absolute, owner_uid=owner_uid
+    )
     try:
         entry = os.lstat(absolute)
     except FileNotFoundError:
         return _OutputTarget(absolute, owner_uid, None, parents)
     facts = _file_facts(entry)
-    _validate_output_file(facts, owner_uid)
+    _validate_output_file(facts, owner_uid, absolute)
     return _OutputTarget(absolute, owner_uid, facts, parents)
 
 
-def _capture_output_parents(parent: Path) -> tuple[tuple[Path, _DirectoryFacts], ...]:
+def _capture_output_parents(
+    parent: Path,
+    *,
+    direction: Literal["input", "output"],
+    receipt: Path,
+    owner_uid: int,
+) -> tuple[tuple[Path, _DirectoryFacts], ...]:
+    """Record every parent of a receipt path, refusing a symlink anywhere.
+
+    On macOS /tmp is a symlink to /private/tmp, so the error names the parent
+    and how to pass the path resolved.
+    """
     parents: list[tuple[Path, _DirectoryFacts]] = []
     current = parent
     while True:
         try:
             entry = os.lstat(current)
         except OSError as exc:
-            raise UbitofuError("unsafe receipt output") from exc
+            raise _unsafe_receipt(
+                direction, receipt, current, "parent", "unreadable", owner_uid=owner_uid
+            ) from exc
         facts = _directory_facts(entry)
-        if stat.S_ISLNK(facts.mode) or not stat.S_ISDIR(facts.mode):
-            raise UbitofuError("unsafe receipt output")
+        if stat.S_ISLNK(facts.mode):
+            raise _unsafe_receipt(
+                direction, receipt, current, "parent", "symlink", owner_uid=owner_uid
+            )
+        if not stat.S_ISDIR(facts.mode):
+            raise _unsafe_receipt(
+                direction, receipt, current, "parent", "type", owner_uid=owner_uid
+            )
         parents.append((current, facts))
         if current.parent == current:
             return tuple(parents)
@@ -1287,17 +1346,26 @@ def _recheck_output_target(target: _OutputTarget) -> None:
         try:
             actual = _directory_facts(os.lstat(path))
         except OSError as exc:
-            raise UbitofuError("unsafe receipt output") from exc
+            raise _unsafe_receipt(
+                "output", target.destination, path, "parent", "changed",
+                owner_uid=target.owner_uid,
+            ) from exc
         if actual != expected or stat.S_ISLNK(actual.mode) or not stat.S_ISDIR(actual.mode):
-            raise UbitofuError("unsafe receipt output")
+            raise _unsafe_receipt(
+                "output", target.destination, path, "parent", "changed",
+                owner_uid=target.owner_uid,
+            )
     try:
         actual_file = _file_facts(os.lstat(target.destination))
     except FileNotFoundError:
         actual_file = None
     if actual_file != target.destination_facts:
-        raise UbitofuError("unsafe receipt output")
+        raise _unsafe_receipt(
+            "output", target.destination, target.destination, "receipt", "changed",
+            owner_uid=target.owner_uid,
+        )
     if actual_file is not None:
-        _validate_output_file(actual_file, target.owner_uid)
+        _validate_output_file(actual_file, target.owner_uid, target.destination)  # noqa: E501  # pragma: no mutate — equivalent: the facts equal the ones validated at capture with the same owner, so no argument mutation can raise
 
 
 def _file_facts(entry: os.stat_result) -> _FileFacts:
@@ -1315,15 +1383,27 @@ def _directory_facts(entry: os.stat_result) -> _DirectoryFacts:
     return _DirectoryFacts(entry.st_dev, entry.st_ino, entry.st_mode, entry.st_uid)
 
 
-def _validate_output_file(facts: _FileFacts, owner_uid: int) -> None:
-    if stat.S_ISLNK(facts.mode) or not stat.S_ISREG(facts.mode) or facts.uid != owner_uid:
-        raise UbitofuError("unsafe receipt output")
+def _validate_output_file(facts: _FileFacts, owner_uid: int, destination: Path) -> None:
+    def unsafe(problem: ReceiptPathProblem, found: int = 0) -> ReceiptPathError:
+        return _unsafe_receipt(
+            "output", destination, destination, "receipt", problem,
+            owner_uid=owner_uid, found=found,
+        )
+
+    if stat.S_ISLNK(facts.mode):
+        raise unsafe("symlink")
+    if not stat.S_ISREG(facts.mode):
+        raise unsafe("type")
+    if facts.uid != owner_uid:
+        raise unsafe("owner", facts.uid)
 
 
-def _owner_uid(owner_root: Path) -> int:
+def _owner_uid(owner_root: Path, *, receipt: Path) -> int:
     worktree = owner_root.resolve(strict=True).lstat()
     if stat.S_ISLNK(worktree.st_mode) or not stat.S_ISDIR(worktree.st_mode):
-        raise UbitofuError("unsafe receipt output")
+        raise _unsafe_receipt(
+            "output", receipt, owner_root, "workdir", "type", owner_uid=worktree.st_uid
+        )
     return worktree.st_uid
 
 

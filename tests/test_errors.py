@@ -7,6 +7,7 @@ import pytest
 from ubitofu.errors import (
     ControllerResponseError,
     ExternalDocumentError,
+    ReceiptPathError,
     RuntimeControlPathError,
     TofuExecutionError,
     render_safe_error,
@@ -187,3 +188,114 @@ def test_untyped_failure_promises_no_debug_switch():
     assert render_safe_error(RuntimeError("raw")) == (
         "unexpected internal error; report it with the command that failed"
     )
+
+
+def _receipt(direction, receipt, path, component, problem, found=0):
+    return ReceiptPathError(
+        direction, receipt, path, component=component, owner_uid=501, problem=problem,
+        found=found,
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "rendered"),
+    [
+        (
+            _receipt("output", "/tmp/r.json", "/tmp", "parent", "symlink"),
+            "unsafe receipt output /tmp/r.json: parent directory /tmp is a symlink, and "
+            "receipt paths never follow one; pass the path with symlinks resolved, such as "
+            "`$(realpath /tmp)/r.json`",
+        ),
+        (
+            _receipt("input", "/srv/a/b/r.json", "/srv/a", "parent", "symlink"),
+            "unsafe receipt input /srv/a/b/r.json: parent directory /srv/a is a symlink, "
+            "and receipt paths never follow one; pass the path with symlinks resolved, "
+            "such as `$(realpath /srv/a/b)/r.json`",
+        ),
+        (
+            _receipt("output", "/srv/f/r.json", "/srv/f", "parent", "type"),
+            "unsafe receipt output /srv/f/r.json: parent /srv/f is not a directory; pass "
+            "a path inside a directory",
+        ),
+        (
+            _receipt("output", "/srv/d/r.json", "/srv/d", "parent", "unreadable"),
+            "unsafe receipt output /srv/d/r.json: parent directory /srv/d is missing or "
+            "cannot be read; create it or check its permissions",
+        ),
+        (
+            _receipt("output", "/srv/d/r.json", "/srv/d", "parent", "changed"),
+            "unsafe receipt output /srv/d/r.json: parent directory /srv/d changed while "
+            "ubitofu was writing the receipt; rerun once nothing else is changing it",
+        ),
+        (
+            _receipt("input", "/srv/d/r.json", "/srv/d", "parent", "changed"),
+            "unsafe receipt input /srv/d/r.json: parent directory /srv/d changed while "
+            "ubitofu was reading the receipt; rerun once nothing else is changing it",
+        ),
+        (
+            _receipt("output", "/srv/r.json", "/srv/r.json", "receipt", "symlink"),
+            "unsafe receipt output /srv/r.json: it is a symlink; remove the symlink or "
+            "pass the path it points to",
+        ),
+        (
+            _receipt("output", "/srv/r.json", "/srv/r.json", "receipt", "type"),
+            "unsafe receipt output /srv/r.json: it is not a regular file; pass the path "
+            "of a regular file",
+        ),
+        (
+            _receipt("input", "/srv/r.json", "/srv/r.json", "receipt", "unreadable"),
+            "unsafe receipt input /srv/r.json: it is missing or cannot be read; check the "
+            "path and its permissions",
+        ),
+        (
+            _receipt("output", "/srv/r.json", "/srv/r.json", "receipt", "owner", 0),
+            "unsafe receipt output /srv/r.json: it is owned by uid 0, not uid 501, the "
+            "workdir owner; run `chown 501 /srv/r.json`",
+        ),
+        (
+            _receipt("input", "/srv/r.json", "/srv/r.json", "receipt", "mode", 0o644),
+            "unsafe receipt input /srv/r.json: it has mode 644, not 600; run "
+            "`chmod 600 /srv/r.json`",
+        ),
+        (
+            _receipt("input", "/srv/r.json", "/srv/r.json", "receipt", "size", 0),
+            "unsafe receipt input /srv/r.json: it is empty; pass a receipt ubitofu wrote",
+        ),
+        (
+            _receipt("input", "/srv/r.json", "/srv/r.json", "receipt", "size", 131073),
+            "unsafe receipt input /srv/r.json: it is 131073 bytes, larger than any "
+            "receipt; pass a receipt ubitofu wrote",
+        ),
+        (
+            _receipt("output", "/srv/r.json", "/srv/r.json", "receipt", "changed"),
+            "unsafe receipt output /srv/r.json: it changed while ubitofu was writing it; "
+            "rerun once nothing else is changing it",
+        ),
+        (
+            _receipt("input", "/srv/r.json", "/srv/r.json", "receipt", "changed"),
+            "unsafe receipt input /srv/r.json: it changed while ubitofu was reading it; "
+            "rerun once nothing else is changing it",
+        ),
+        (
+            _receipt("output", "/srv/r.json", "/srv/module", "workdir", "type"),
+            "unsafe receipt output /srv/r.json: workdir /srv/module is not a directory; "
+            "run ubitofu from the module directory",
+        ),
+        (
+            _receipt("output", "/my dir/r.json\n", "/my dir", "parent", "symlink"),
+            "unsafe receipt output (path not shown): parent directory (path not shown) is "
+            "a symlink, and receipt paths never follow one; pass the path with symlinks "
+            "resolved, such as `$(realpath DIR)/FILE`",
+        ),
+        (
+            _receipt("output", "/my dir/r.json", "/my dir", "parent", "symlink"),
+            "unsafe receipt output (path not shown): parent directory (path not shown) is "
+            "a symlink, and receipt paths never follow one; pass the path with symlinks "
+            "resolved, such as `$(realpath DIR)/r.json`",
+        ),
+    ],
+)
+def test_unsafe_receipt_path_names_the_component_the_problem_and_the_fix(error, rendered):
+    """Catches a refused --output or baseline path rendering as an internal error."""
+    assert render_safe_error(error) == rendered
+    assert str(error) == rendered
