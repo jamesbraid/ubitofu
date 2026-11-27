@@ -7,13 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-30
+
 ### Breaking Changes
 
 - A Network 11 site needs the `jamesbraid/unifi` provider fork,
-  <PROVIDER_VERSION> or later. Network 11 replaces every object id with a
+  0.116.0 or later. Network 11 replaces every object id with a
   UUID. Only a provider that can import a UUID, re-home a re-keyed object,
   and refuse a stale id with an error gives `rekey` and `reconcile` the plans
   they read. `ubiquiti-community/unifi` does not do this yet.
+- `generate` still fails closed on a Network 11 site. The coverage gate
+  finds controller settings and resources the provider does not model yet.
+  Adopt such a site with a first `reconcile` instead.
 - `generate` and `reconcile` receipts carry new input digests, so a receipt
   written by 0.10 no longer decodes. Both now pin a `controller_objects`
   digest, and `provider_schema` covers the provider's data sources as well as
@@ -586,7 +591,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   HCL for the `ubiquiti-community/unifi` provider. Plan-only and re-runnable. Plaintext
   secrets are never written to files.
 
-[Unreleased]: https://github.com/jamesbraid/ubitofu/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/jamesbraid/ubitofu/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/jamesbraid/ubitofu/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/jamesbraid/ubitofu/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/jamesbraid/ubitofu/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/jamesbraid/ubitofu/compare/v0.9.1...v0.10.0
