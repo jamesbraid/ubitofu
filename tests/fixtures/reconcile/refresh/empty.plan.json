@@ -1,0 +1,36 @@
+{
+  "configuration": {
+    "provider_config": {
+      "unifi": {
+        "expressions": {
+          "allow_insecure": {
+            "constant_value": true
+          },
+          "api_url": {
+            "constant_value": "https://controller.example.test:8443"
+          },
+          "password": {
+            "constant_value": "REDACTED"
+          },
+          "site": {
+            "constant_value": "example"
+          },
+          "username": {
+            "constant_value": "admin"
+          }
+        },
+        "full_name": "registry.terraform.io/jamesbraid/unifi",
+        "name": "unifi",
+        "version_constraint": "0.114.0"
+      }
+    },
+    "root_module": {}
+  },
+  "errored": false,
+  "format_version": "1.2",
+  "planned_values": {
+    "root_module": {}
+  },
+  "terraform_version": "1.12.0",
+  "timestamp": "2026-01-01T00:00:00Z"
+}

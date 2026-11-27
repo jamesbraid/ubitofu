@@ -369,6 +369,58 @@ def test_plan_without_prior_state_rejects_non_fresh_create_changes(
         parse_plan_document(raw)
 
 
+def test_plan_of_an_empty_module_has_no_changes_and_no_state():
+    # What OpenTofu 1.12 writes for a module that configures and holds nothing.
+    parsed = parse_plan_document({
+        "format_version": "1.2",
+        "terraform_version": "1.12.0",
+        "planned_values": {"root_module": {}},
+        "configuration": {"root_module": {}},
+        "errored": False,
+    })
+
+    assert parsed.changes == ()
+    assert parsed.plan_time_live == ()
+    assert parsed.refreshed_state.resources == ()
+    assert parsed.previous_run_state.resources == ()
+
+
+@pytest.mark.parametrize("resource_changes", ["absent", None])
+def test_plan_with_refreshed_objects_requires_their_changes(resource_changes):
+    raw = {
+        "format_version": "1.2",
+        "errored": False,
+        "prior_state": _state_document_with_resource({
+            "address": "unifi_network.lan",
+            "mode": "managed",
+            "type": "unifi_network",
+            "name": "lan",
+            "values": {"id": "synthetic-id", "name": "lan"},
+        }),
+    }
+    if resource_changes != "absent":
+        raw["resource_changes"] = resource_changes
+
+    assert _rejection(raw) == "invalid plan document (resource_changes): missing field"
+
+
+def test_plan_with_an_empty_prior_state_needs_no_changes():
+    parsed = parse_plan_document({
+        "format_version": "1.2",
+        "errored": False,
+        "prior_state": {"format_version": "1.0", "values": {"root_module": {}}},
+    })
+
+    assert parsed.changes == ()
+
+
+@pytest.mark.parametrize("field", ["resource_changes", "resource_drift"])
+def test_plan_rejects_a_change_list_that_is_not_a_list(field):
+    raw = {"format_version": "1.2", "errored": False, field: {}}
+
+    assert _rejection(raw) == f"invalid plan document ({field}): invalid document"
+
+
 @pytest.mark.parametrize("prior_state", [None, [], False])
 def test_plan_rejects_present_malformed_prior_state(prior_state):
     raw = {

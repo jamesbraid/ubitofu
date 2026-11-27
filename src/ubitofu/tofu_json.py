@@ -93,11 +93,16 @@ def validate_document_header(
 def parse_plan_document(value: object) -> PlanDocument:
     """Decode only reconciliation facts from a saved OpenTofu plan document."""
     header, document = validate_document_header(value, kind="plan")
-    primary = _change_list(document, "resource_changes", required=True)
-    drift = _change_list(document, "resource_drift", required=False)
+    primary = _change_list(document, "resource_changes")
+    drift = _change_list(document, "resource_drift")
     if "prior_state" in document:
         prior_raw = _mapping_field(document, "prior_state", kind="plan")
         refreshed = parse_state_document(prior_raw)
+        # OpenTofu omits resource_changes when nothing is configured or held,
+        # as on a first run from a module with no resources yet. An object
+        # the refresh read has a change entry, even a no-op.
+        if refreshed.resources and document.get("resource_changes") is None:
+            raise ExternalDocumentError("plan", "resource_changes", "missing field")
     else:
         # OpenTofu omits an empty prior_state, which is also what a refresh
         # leaves when the controller deleted every managed object. Those
@@ -337,15 +342,12 @@ def _state_module_resources(module: Mapping[str, object]) -> list[_StateRow]:
     return resources
 
 
-def _change_list(
-    document: Mapping[str, object], field: str, *, required: bool
-) -> tuple[ResourceChange, ...]:
+def _change_list(document: Mapping[str, object], field: str) -> tuple[ResourceChange, ...]:
     raw = document.get(field)
-    if raw is None and not required:
+    if raw is None:
         return ()
     if not isinstance(raw, list):
-        reason = "missing field" if raw is None else "invalid document"
-        raise ExternalDocumentError("plan", field, reason)
+        raise ExternalDocumentError("plan", field, "invalid document")
     return tuple(_resource_change(item) for item in raw)
 
 

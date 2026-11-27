@@ -108,6 +108,29 @@ def test_ui_edit_is_captured_into_hcl_not_reverted(seeded_controller, seeder,
     assert _planned_changes(sbx) == {}
 
 
+def test_first_reconcile_of_an_empty_module_adopts_the_site(seeded_controller, seeder,
+                                                            make_sandbox, capsys):
+    # A module with no resources plans no resource_changes at all, which is
+    # still a first run: everything the controller holds is new.
+    site = seeder.add_site("empty-first-run")
+    sbx = make_sandbox(seeded_controller, site)
+    sbx.init()
+
+    capsys.readouterr()
+    code = sbx.ubitofu("reconcile")
+    outcome = json.loads(capsys.readouterr().out)["outcome"]
+
+    blocking = [(i["address"], i["reason_code"]) for i in outcome["items"]
+                if i["severity"] == "blocking"]
+    assert code == 0, blocking
+    appended = {i["address"] for i in outcome["items"]
+                if i["reason_code"] == "live_resource_new"}
+    assert "unifi_network.default" in appended, outcome
+    assert 'resource "unifi_network" "default"' in (
+        sbx.workdir / "reconciled_new.tf").read_text()
+    assert _planned_changes(sbx) == {}
+
+
 def test_ui_created_object_is_appended_with_references_not_ids(seeded_controller, seeder,
                                                                make_sandbox, capsys):
     site = seeder.add_site("append-references")

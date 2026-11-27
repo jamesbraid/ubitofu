@@ -17,7 +17,7 @@ refresh, so the previous run's values are only in `resource_drift`.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -216,3 +216,45 @@ def test_id_change_under_a_no_op_plan_still_blocks(tmp_path):
     assert plan.blocked is True
     assert plan.edits == ()
     assert preview.changed_paths == ()
+
+
+def test_first_run_from_an_empty_module_appends_what_the_controller_holds(tmp_path):
+    # OpenTofu writes neither prior_state nor resource_changes when the module
+    # configures nothing and the state holds nothing.
+    raw = _load("empty.plan.json")
+    assert isinstance(raw, dict)
+    assert "resource_changes" not in raw
+    assert "prior_state" not in raw
+    (tmp_path / "main.tf").write_bytes(b"")
+    module = index_effective_module(workdir=tmp_path)
+    plan = parse_plan_document(raw)
+    schema = parse_provider_schema(_load("schema.json"))
+    records = _load("insync.records.json")
+    assert isinstance(records, list)
+    controller = build_controller_snapshot(
+        records=tuple(("unifi_firewall_group", record["_id"], record) for record in records),
+        covered_resource_types=("unifi_firewall_group",),
+        name_hints={("unifi_firewall_group", record["_id"]): record["name"] for record in records},
+    )
+    # The provider's read of the same group, from the plan that managed it.
+    insync = parse_plan_document(_load("insync.plan.json"))
+    [(_, read)] = insync.refreshed_state.resources
+    [(address, _)] = controller_only_imports(
+        project_controller_snapshot(plan=plan, controller=controller, schema=schema), plan
+    )
+    projection = project_controller_snapshot(
+        plan=plan, controller=controller, schema=schema, reads={address: read}
+    )
+    snapshot = _capture_source_files(
+        normalize_reconcile_snapshot(plan=plan, schema=schema, live=projection, module=module),
+        tmp_path,
+    )
+
+    reconcile_plan = build_reconcile_plan(snapshot)
+
+    assert _decisions(reconcile_plan) == {
+        "unifi_firewall_group.lab_hosts": (Disposition.APPEND, ReasonCode.LIVE_RESOURCE_NEW),
+    }
+    assert reconcile_plan.blocked is False
+    preview = render_reconcile(snapshot=snapshot, plan=reconcile_plan)
+    assert preview.changed_paths == (PurePosixPath("reconciled_new.tf"),)

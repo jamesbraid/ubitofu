@@ -51,6 +51,7 @@ controller's current values. The previous run survives only as each
 | `deleted` | Deleted |
 | `rekeyed` | Deleted and recreated with the same name, so it has a new id |
 | `rehomed_noop` | Not captured here: a `unifi_firewall_zone` in the shape a provider build that re-homes ids on Read produced, a no-op change whose drift entry carries the old id |
+| `empty` | Nothing applied yet: a module with no resources and no state, planned against provider 0.114.0. OpenTofu writes neither `prior_state` nor `resource_changes`. It has no records file |
 
 Scrubbed: the provider block's URL and password, the site name, the site id
 in the records, and the timestamp. `schema.json` keeps only the two resource
