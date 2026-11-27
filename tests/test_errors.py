@@ -7,6 +7,7 @@ import pytest
 from ubitofu.errors import (
     ControllerResponseError,
     ExternalDocumentError,
+    RuntimeControlPathError,
     TofuExecutionError,
     render_safe_error,
     tofu_diagnostics,
@@ -121,3 +122,61 @@ def test_tofu_failure_renders_what_tofu_said_bounded():
     assert render_safe_error(
         TofuExecutionError("plan", 1, "execution failed", ("a\x1b[31m\tb", "x" * 300))
     ) == f"tofu plan failed (exit 1): execution failed; a [31m b; {'x' * 200}"
+
+
+@pytest.mark.parametrize(
+    ("error", "rendered"),
+    [
+        (
+            RuntimeControlPathError(".ubitofu", directory=True, owner_uid=501,
+                                    problem="mode", found=0o755),
+            "unsafe runtime control path .ubitofu: found mode 755, expected a directory "
+            "with mode 700 owned by uid 501, the workdir owner; run `chmod 700 .ubitofu`. "
+            ".ubitofu holds private runtime state; do not track it in version control",
+        ),
+        (
+            RuntimeControlPathError(".ubitofu/lock", directory=False, owner_uid=501,
+                                    problem="owner", found=0),
+            "unsafe runtime control path .ubitofu/lock: found owner uid 0, expected a "
+            "file with mode 600 owned by uid 501, the workdir owner; run "
+            "`chown 501 .ubitofu/lock`. "
+            ".ubitofu holds private runtime state; do not track it in version control",
+        ),
+        (
+            RuntimeControlPathError(".ubitofu/lock", directory=False, owner_uid=7,
+                                    problem="mode", found=0o644),
+            "unsafe runtime control path .ubitofu/lock: found mode 644, expected a "
+            "file with mode 600 owned by uid 7, the workdir owner; run "
+            "`chmod 600 .ubitofu/lock`. "
+            ".ubitofu holds private runtime state; do not track it in version control",
+        ),
+        (
+            RuntimeControlPathError(".ubitofu/tmp", directory=True, owner_uid=501,
+                                    problem="symlink"),
+            "unsafe runtime control path .ubitofu/tmp: found a symlink, expected a "
+            "directory with mode 700 owned by uid 501, the workdir owner; move it aside "
+            "and rerun. "
+            ".ubitofu holds private runtime state; do not track it in version control",
+        ),
+        (
+            RuntimeControlPathError(".ubitofu", directory=True, owner_uid=501,
+                                    problem="type"),
+            "unsafe runtime control path .ubitofu: found something other than a "
+            "directory, expected a directory with mode 700 owned by uid 501, the workdir "
+            "owner; move it aside and rerun. "
+            ".ubitofu holds private runtime state; do not track it in version control",
+        ),
+        (
+            RuntimeControlPathError("bad path\n", directory=True, owner_uid=501,
+                                    problem="unreadable"),
+            "unsafe runtime control path .ubitofu: cannot be read, expected a directory "
+            "with mode 700 owned by uid 501, the workdir owner; check the permissions of "
+            "its parent. "
+            ".ubitofu holds private runtime state; do not track it in version control",
+        ),
+    ],
+)
+def test_unsafe_control_path_names_the_path_the_expectation_and_the_fix(error, rendered):
+    """Catches an unsafe .ubitofu rendering as an unexplained internal error."""
+    assert render_safe_error(error) == rendered
+    assert str(error) == rendered

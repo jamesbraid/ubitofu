@@ -10,6 +10,7 @@ lines at most. Without them an operator sees only that tofu failed.
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 _SAFE_TOKEN = re.compile(r"^[a-zA-Z0-9_./{}:-]{1,120}$")
 _SAFE_REASONS = frozenset(
@@ -55,6 +56,40 @@ class TofuExecutionError(UbitofuError):
         object.__setattr__(self, "exit_code", exit_code)
         object.__setattr__(self, "reason", reason)
         object.__setattr__(self, "detail", detail)
+
+
+ControlPathProblem = Literal["unreadable", "symlink", "type", "owner", "mode"]
+
+
+@dataclass(init=False)
+class RuntimeControlPathError(UbitofuError):
+    """A private runtime path ubitofu did not leave as it must be.
+
+    *path* is relative to the workdir. *problem* says which check failed and
+    *found* holds the offending owner uid or permission bits.
+    """
+
+    path: str
+    directory: bool
+    owner_uid: int
+    problem: ControlPathProblem
+    found: int
+
+    def __init__(
+        self,
+        path: str,
+        *,
+        directory: bool,
+        owner_uid: int,
+        problem: ControlPathProblem,
+        found: int = 0,
+    ) -> None:
+        RuntimeError.__init__(self)
+        object.__setattr__(self, "path", path)
+        object.__setattr__(self, "directory", directory)
+        object.__setattr__(self, "owner_uid", owner_uid)
+        object.__setattr__(self, "problem", problem)
+        object.__setattr__(self, "found", found)
 
 
 @dataclass(init=False)
@@ -136,6 +171,26 @@ def _detail(lines: tuple[str, ...]) -> str:
     return "".join(f"; {line}" for line in bounded)
 
 
+def _control_path(error: RuntimeControlPathError) -> str:
+    path = _token(error.path, ".ubitofu")
+    kind, mode = ("directory", 0o700) if error.directory else ("file", 0o600)
+    expected = (
+        f"expected a {kind} with mode {mode:o} owned by uid {error.owner_uid}, "
+        "the workdir owner"
+    )
+    found, fix = {
+        "unreadable": ("cannot be read", "check the permissions of its parent"),
+        "symlink": ("found a symlink", "move it aside and rerun"),
+        "type": (f"found something other than a {kind}", "move it aside and rerun"),
+        "owner": (f"found owner uid {error.found}", f"run `chown {error.owner_uid} {path}`"),
+        "mode": (f"found mode {error.found:o}", f"run `chmod {mode:o} {path}`"),
+    }[error.problem]
+    return (
+        f"unsafe runtime control path {path}: {found}, {expected}; {fix}. "
+        ".ubitofu holds private runtime state; do not track it in version control"
+    )
+
+
 def _token(value: str, fallback: str) -> str:
     return value if _SAFE_TOKEN.fullmatch(value) else fallback
 
@@ -151,6 +206,8 @@ def render_safe_error(error: BaseException) -> str:
             f"tofu {_token(error.command, 'command')} failed "
             f"(exit {error.exit_code}): {_reason(error.reason)}{_detail(error.detail)}"
         )
+    if isinstance(error, RuntimeControlPathError):
+        return _control_path(error)
     if isinstance(error, ExternalDocumentError):
         return (
             f"invalid {_token(error.kind, 'external')} document "

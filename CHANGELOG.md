@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with OpenTofu's error summaries, at most three short lines. Diagnostic
   bodies are dropped, and so are the values of `TF_VAR_*` and
   credential-named environment variables and any credentials in a URL.
+- An unsafe `.ubitofu` path is reported as one, with the fix, instead of as
+  an unexpected internal error. A repository that tracks a file under
+  `.ubitofu/` recreates the directory with mode 755 on checkout. The error
+  now names the path, the mode, the owner it expects and the command that
+  fixes it.
 
 ## [0.10.2] - 2026-09-26
 

@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 import ubitofu.runtime as runtime
-from ubitofu.errors import TofuExecutionError, UbitofuError
+from ubitofu.errors import RuntimeControlPathError, TofuExecutionError, UbitofuError
 from ubitofu.runtime import generation_import_scaffold, runtime_session
 
 
@@ -539,3 +539,168 @@ def test_runtime_accepts_completed_scaffold_cleanup_with_no_links_left(tmp_path)
 
     with runtime_session(tmp_path) as session:
         assert list(session.run_root.parent.iterdir()) == [session.run_root]
+
+
+def _control_fields(error):
+    return (error.path, error.directory, error.owner_uid, error.problem, error.found)
+
+
+def test_block_mode_names_a_checked_out_control_directory_and_its_mode(tmp_path):
+    """Catches a .ubitofu made by a checkout failing as an unexplained internal error.
+
+    A repository that tracks a file under .ubitofu recreates the directory on
+    checkout with the default mode, 755.
+    """
+    private = tmp_path / ".ubitofu"
+    private.mkdir()
+    private.chmod(0o755)
+    (private / "tracked").write_text("committed by mistake\n")
+    uid = tmp_path.stat().st_uid
+
+    with pytest.raises(RuntimeControlPathError) as caught:
+        with runtime_session(tmp_path, recovery="block"):
+            pytest.fail("an unsafe control directory reached command execution")
+
+    assert _control_fields(caught.value) == (".ubitofu", True, uid, "mode", 0o755)
+    assert f"found mode 755, expected a directory with mode 700 owned by uid {uid}" in str(
+        caught.value
+    )
+    assert _mode(private) == 0o755
+
+
+@pytest.mark.parametrize(
+    ("arrange", "fields"),
+    [
+        (
+            lambda private: (private / "tmp").chmod(0o750),
+            (".ubitofu/tmp", True, "mode", 0o750),
+        ),
+        (
+            lambda private: (private / "lock").chmod(0o640),
+            (".ubitofu/lock", False, "mode", 0o640),
+        ),
+        (
+            lambda private: ((private / "lock").unlink(), (private / "lock").mkdir()),
+            (".ubitofu/lock", False, "type", 0),
+        ),
+        (
+            lambda private: ((private / "lock").unlink(),
+                             (private / "lock").symlink_to(private / "tmp")),
+            (".ubitofu/lock", False, "symlink", 0),
+        ),
+        (
+            lambda private: ((private / "tmp").rmdir(), (private / "tmp").write_text("")),
+            (".ubitofu/tmp", True, "type", 0),
+        ),
+    ],
+)
+def test_block_mode_names_which_control_path_check_failed(tmp_path, arrange, fields):
+    with runtime_session(tmp_path, recovery="block"):
+        pass
+    private = tmp_path / ".ubitofu"
+    for child in (private / "tmp").iterdir():
+        child.rmdir()
+    arrange(private)
+
+    with pytest.raises(RuntimeControlPathError) as caught:
+        with runtime_session(tmp_path, recovery="block"):
+            pytest.fail("an unsafe control path reached command execution")
+
+    path, directory, problem, found = fields
+    assert _control_fields(caught.value) == (
+        path, directory, tmp_path.stat().st_uid, problem, found,
+    )
+
+
+def test_block_mode_names_a_control_directory_owned_by_someone_else(tmp_path, monkeypatch):
+    """Catches a foreign owner passing, or being reported as a mode problem."""
+
+
+    private = tmp_path / ".ubitofu"
+    private.mkdir(mode=0o700)
+    real_lstat = Path.lstat
+    owner = tmp_path.stat().st_uid
+
+    def lstat(path):
+        facts = real_lstat(path)
+        if path == private:
+            return os.stat_result((facts.st_mode, *facts[1:4], owner + 1, *facts[5:]))
+        return facts
+
+    monkeypatch.setattr(runtime.Path, "lstat", lstat)
+
+    with pytest.raises(RuntimeControlPathError) as caught:
+        with runtime_session(tmp_path, recovery="block"):
+            pytest.fail("a foreign control directory reached command execution")
+
+    assert _control_fields(caught.value) == (".ubitofu", True, owner, "owner", owner + 1)
+
+
+def test_recovery_mode_names_a_control_path_it_will_not_normalize(tmp_path):
+    private = tmp_path / ".ubitofu"
+    private.mkdir(mode=0o700)
+    (private / "tmp").symlink_to(tmp_path)
+
+    with pytest.raises(RuntimeControlPathError) as caught:
+        with runtime_session(tmp_path):
+            pass
+    assert _control_fields(caught.value) == (
+        ".ubitofu/tmp", True, tmp_path.stat().st_uid, "symlink", 0,
+    )
+
+    (private / "tmp").unlink()
+    (private / "tmp").write_text("")
+    with pytest.raises(RuntimeControlPathError) as caught:
+        with runtime_session(tmp_path):
+            pass
+    assert caught.value.problem == "type"
+
+
+@pytest.mark.parametrize("make", [Path.mkdir, lambda path: path.symlink_to("elsewhere")])
+def test_recovery_mode_names_a_lock_that_is_not_a_file(tmp_path, make):
+    private = tmp_path / ".ubitofu"
+    private.mkdir(mode=0o700)
+    make(private / "lock")
+
+    with pytest.raises(RuntimeControlPathError) as caught:
+        with runtime_session(tmp_path):
+            pass
+    assert _control_fields(caught.value) == (
+        ".ubitofu/lock",
+        False,
+        tmp_path.stat().st_uid,
+        "type" if (private / "lock").is_dir() else "symlink",
+        0,
+    )
+
+
+def test_block_mode_names_a_lock_it_cannot_open(tmp_path, monkeypatch):
+
+
+    with runtime_session(tmp_path, recovery="block"):
+        pass
+    for child in (tmp_path / ".ubitofu" / "tmp").iterdir():
+        child.rmdir()
+    real_open = os.open
+
+    def refuse(path, flags, mode=0o777):
+        if Path(path).name == "lock":
+            raise PermissionError(13, "denied")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(runtime.os, "open", refuse)
+
+    with pytest.raises(RuntimeControlPathError) as caught:
+        with runtime_session(tmp_path, recovery="block"):
+            pass
+    assert _control_fields(caught.value) == (
+        ".ubitofu/lock", False, tmp_path.stat().st_uid, "unreadable", 0,
+    )
+
+
+def test_a_control_path_that_cannot_be_inspected_is_named(tmp_path):
+
+
+    with pytest.raises(RuntimeControlPathError) as caught:
+        runtime._validate_private(tmp_path / ".ubitofu", directory=True, owner_uid=7)
+    assert _control_fields(caught.value) == (".ubitofu", True, 7, "unreadable", 0)
