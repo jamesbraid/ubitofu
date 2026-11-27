@@ -26,7 +26,7 @@ from .reconcile_planner import build_reconcile_plan
 from .reconcile_renderer import ReconcilePreview, render_reconcile
 from .reconcile_snapshot import collect_reconcile_snapshot
 from .rekey import collect_rekey_inputs, plan_rekey, rekey_outcome
-from .runtime import runtime_session
+from .runtime import RuntimeSession, runtime_session
 from .tofu_runner import TofuRunner
 
 
@@ -35,6 +35,7 @@ def prepare_reconcile(
     cfg: Config,
     controller: Controller,
     runner: TofuRunner,
+    session: RuntimeSession,
 ) -> ReconcilePreview:
     """Collect, classify, and render one immutable reconciliation preview."""
     workdir = Path(cfg.workdir)
@@ -43,6 +44,7 @@ def prepare_reconcile(
         controller=controller,
         runner=runner,
         module=module,
+        session=session,
     )
     plan = build_reconcile_plan(snapshot)
     return render_reconcile(snapshot=snapshot, plan=plan)
@@ -85,6 +87,7 @@ def run_reconcile(*, cfg: Config, dry_run: bool) -> CommandOutcome:
                 cfg=cfg,
                 controller=controller,
                 runner=runner,
+                session=session,
             )
             if not preview.valid:
                 raise UbitofuError("reconciliation rendering failed")

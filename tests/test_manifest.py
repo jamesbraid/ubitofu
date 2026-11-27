@@ -13,7 +13,6 @@ from ubitofu.manifest import (
 )
 from ubitofu.reconcile_model import (
     CollectionIdentityPolicy,
-    ControllerFieldPolicy,
     GenerationNormalizationPolicy,
     LifecyclePolicy,
     NaturalKeyPolicy,
@@ -207,17 +206,6 @@ def test_complete_public_manifest_has_valid_typed_policy_tuples(spec):
                 collection_identities=(
                     CollectionIdentityPolicy(("items",), "id"),
                     CollectionIdentityPolicy(("items",), "name"),
-                ),
-            ),
-        ),
-        lambda: (
-            ResourceSpec(
-                "unifi_projection",
-                "rest/projection",
-                "_id",
-                controller_fields=(
-                    ControllerFieldPolicy(("enabled",), ("enabled",), "bool"),
-                    ControllerFieldPolicy(("active",), ("enabled",), "bool"),
                 ),
             ),
         ),

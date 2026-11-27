@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from ubitofu.controller_projection import project_controller_snapshot
+from ubitofu.controller_projection import controller_only_imports, project_controller_snapshot
 from ubitofu.manifest import MANIFEST
 from ubitofu.module_index import ModuleIndex
 from ubitofu.reconcile_model import (
@@ -535,7 +535,16 @@ def test_controller_only_record_gets_deterministic_unreserved_synthetic_address(
         }}}),
     ),))
 
-    projection = project_controller_snapshot(plan=plan, controller=controller, schema=schema)
+    unread = project_controller_snapshot(plan=plan, controller=controller, schema=schema)
+    guest = parse_opentofu_address("unifi_network.guest_wifi_2")
+    assert controller_only_imports(unread, plan) == ((guest, "new-id"),)
+
+    projection = project_controller_snapshot(
+        plan=plan,
+        controller=controller,
+        schema=schema,
+        reads={guest: _object({"id": "new-id", "name": "guest"})},
+    )
 
     assert projection.blocking_reasons == ()
     assert [resource.address.absolute for resource in projection.resources] == [
@@ -545,25 +554,130 @@ def test_controller_only_record_gets_deterministic_unreserved_synthetic_address(
     fresh = projection.resources[1]
     assert fresh.import_id == "new-id"
     assert fresh.values == _object({"name": "guest"})
+    assert fresh.comparable_paths == (("name",),)
+    assert fresh.blocking_reasons == ()
+
+
+def test_controller_only_record_without_a_provider_read_is_present_but_incomparable():
+    projection = _project_controller_only(
+        "unifi_network",
+        read=None,
+        attributes={"name": {"type": "string", "optional": True}},
+    )
+
+    assert projection.blocking_reasons == ()
+    [resource] = projection.resources
+    assert resource.address.absolute == "unifi_network.new_resource"
+    assert resource.present is True
+    assert resource.import_id == "new-id"
+    assert resource.values is None
+    assert resource.comparable_paths == ()
+    assert resource.blocking_reasons == (ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,)
+
+
+def test_unprojectable_provider_read_blocks_its_own_address_only():
+    projection = _project_controller_only(
+        "unifi_network",
+        read={"name": "new", "dhcp": "not-an-object"},
+        attributes={
+            "name": {"type": "string", "optional": True},
+            "dhcp": {"nested_type": {"nesting_mode": "single", "attributes": {
+                "enabled": {"type": "bool", "optional": True},
+            }}, "optional": True},
+        },
+    )
+
+    assert projection.blocking_reasons == ()
+    [resource] = projection.resources
+    assert resource.present is True
+    assert resource.import_id == "new-id"
+    assert resource.values is None
+    assert resource.blocking_reasons == (ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,)
+
+
+# The provider 0.114.0 schema entries and the values it read when the
+# default network of a Network 10.6.109 site was imported, beside that
+# network's controller record. The two disagree on names and on types.
+_NETWORK_SCHEMA = {
+    "id": {"type": "string", "computed": True},
+    "site": {"type": "string", "optional": True, "computed": True},
+    "name": {"type": "string", "required": True},
+    "purpose": {"type": "string", "optional": True, "computed": True},
+    "subnet": {"type": "string", "optional": True},
+    "ipv6_ra_preferred_lifetime": {"type": "string", "optional": True, "computed": True},
+    "enabled": {"type": "bool", "optional": True, "computed": True},
+    "vlan": {"type": "number", "optional": True},
+}
+_NETWORK_READ = {
+    "id": "6b0902c57feee28e7fb5506b",
+    "site": "zyyt2i9w",
+    "name": "Default",
+    "purpose": "corporate",
+    "subnet": "192.168.1.1/24",
+    "ipv6_ra_preferred_lifetime": "4h0m0s",
+    "enabled": True,
+    "vlan": None,
+}
+_NETWORK_RECORD = {
+    "_id": "6b0902c57feee28e7fb5506b",
+    "site_id": "6b0902c57feee28e7fb55053",
+    "name": "Default",
+    "purpose": "corporate",
+    "ip_subnet": "192.168.1.1/24",
+    "ipv6_ra_preferred_lifetime": 14400,
+    "enabled": True,
+}
+
+
+def test_controller_only_network_takes_types_and_names_from_the_provider_read():
+    projection = _project_controller_only(
+        "unifi_network",
+        raw=_NETWORK_RECORD,
+        read=_NETWORK_READ,
+        attributes=_NETWORK_SCHEMA,
+        import_id=_NETWORK_RECORD["_id"],
+        name_hint="Default",
+    )
+
+    [resource] = projection.resources
+    assert resource.blocking_reasons == ()
+    # The controller stores seconds where the provider only accepts a
+    # duration, and calls the subnet ip_subnet: rendering the record would
+    # be rejected, and would clear the subnet if it were not.
+    assert resource.values == _object({
+        "enabled": True,
+        "ipv6_ra_preferred_lifetime": "4h0m0s",
+        "name": "Default",
+        "purpose": "corporate",
+        "site": "zyyt2i9w",
+        "subnet": "192.168.1.1/24",
+        "vlan": None,
+    })
 
 
 def _project_controller_only(
     resource_type,
     *,
-    raw,
+    read,
     attributes,
+    raw=None,
     block_types=None,
     import_id="new-id",
     name_hint="new resource",
 ):
+    """Project one controller-only record, with *read* as the provider's import read."""
+    address = parse_opentofu_address(
+        f"{resource_type}.{name_hint.lower().replace(' ', '_')}"
+    )
     return project_controller_snapshot(
         plan=PlanDocument((1, 0), StateDocument(()), StateDocument(()), (), ()),
+        reads=None if read is None else {address: _object(read)},
         controller=ControllerSnapshot(
             (
                 ControllerRecord(
                     resource_type,
                     import_id,
-                    _object(raw),
+                    _object({"_id": import_id} if raw is None else raw),
                     name_hint=name_hint,
                 ),
             ),
@@ -586,7 +700,7 @@ def _project_controller_only(
 def test_controller_only_projection_blocks_missing_required_plain_attribute():
     projection = _project_controller_only(
         "unifi_network",
-        raw={"_id": "new-id"},
+        read={"id": "new-id", "name": None},
         attributes={"name": {"type": "string", "required": True}},
     )
 
@@ -658,7 +772,7 @@ def test_controller_only_blocker_does_not_contaminate_clean_managed_absence():
 def test_controller_only_projection_blocks_unsourced_required_secret_without_copying_it():
     projection = _project_controller_only(
         "unifi_network",
-        raw={"_id": "new-id", "name": "new", "credential": "synthetic-secret"},
+        read={"id": "new-id", "name": "new", "credential": "synthetic-secret"},
         attributes={
             "name": {"type": "string", "required": True},
             "credential": {"type": "string", "required": True, "sensitive": True},
@@ -676,7 +790,7 @@ def test_controller_only_projection_blocks_unsourced_required_secret_without_cop
 def test_controller_only_projection_accepts_required_secret_with_renderer_owned_binding():
     projection = _project_controller_only(
         "unifi_wlan",
-        raw={"_id": "new-id", "name": "new", "passphrase": "synthetic-secret"},
+        read={"id": "new-id", "name": "new", "passphrase": "synthetic-secret"},
         attributes={
             "name": {"type": "string", "required": True},
             "passphrase": {"type": "string", "required": True, "sensitive": True},
@@ -711,12 +825,12 @@ def test_controller_only_projection_accepts_required_secret_with_renderer_owned_
 def test_controller_only_projection_enforces_required_nested_block_cardinality(
     nesting_mode, min_items, entries, blocked
 ):
-    raw = {"_id": "new-id", "name": "new"}
+    read = {"id": "new-id", "name": "new"}
     if entries is not None:
-        raw["server"] = entries
+        read["server"] = entries
     projection = _project_controller_only(
         "unifi_network",
-        raw=raw,
+        read=read,
         attributes={"name": {"type": "string", "required": True}},
         block_types={
             "server": {
@@ -738,23 +852,9 @@ def test_controller_only_projection_enforces_required_nested_block_cardinality(
     assert projection.resources[0].blocking_reasons == expected
 
 
-def test_projection_applies_manifest_owned_controller_field_coercion():
-    spec = MANIFEST[0]
-    plan, controller, schema = _fixture(
-        spec,
-        raw_extra={"enabled": "true"},
-        provider_extra={"enabled": True},
-        schema_extra={"enabled": {"type": "bool", "optional": True}},
-    )
-
-    projection = project_controller_snapshot(plan=plan, controller=controller, schema=schema)
-
-    assert projection.resources[0].values == _object({"enabled": True, "name": "synthetic"})
-
-
-def test_unmanaged_site_projects_its_controller_desc_as_the_required_description():
-    # Without the mapping every unmanaged site lacked the provider's required
-    # description and blocked the whole reconcile as incomparable.
+def test_unmanaged_site_takes_its_required_description_from_the_provider_read():
+    # The controller calls the display name `desc`. The provider reads it as
+    # its required `description`, so the read is what keeps the site appendable.
     schema = ProviderSchema((("unifi_site", _object({"block": {"attributes": {
         "id": {"type": "string", "computed": True},
         "name": {"type": "string", "computed": True},
@@ -775,6 +875,11 @@ def test_unmanaged_site_projects_its_controller_desc_as_the_required_description
         plan=PlanDocument((1, 0), StateDocument(()), StateDocument(()), (), ()),
         controller=controller,
         schema=schema,
+        reads={
+            parse_opentofu_address("unifi_site.lab"): _object(
+                {"id": "site-id", "name": "k3x9q2", "description": "Lab"}
+            )
+        },
     )
 
     assert projection.blocking_reasons == ()

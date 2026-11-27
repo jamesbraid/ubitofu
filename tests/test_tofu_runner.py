@@ -62,6 +62,22 @@ def test_plan_uses_detailed_exitcode_and_generate_config(tmp_path):
 
 
 @pytest.mark.parametrize("generate", [False, True])
+def test_plan_excludes_each_named_address(tmp_path, generate):
+    calls = []
+    r = TofuRunner(workdir=tmp_path, _runner=_fake_run(calls))
+    r.plan(
+        out=tmp_path / "tf.plan",
+        generate_config_out=tmp_path / "gen.tf" if generate else None,
+        exclude=("unifi_device.ap", "unifi_network.lan"),
+    )
+    excluded = [arg for arg in calls[0] if arg.startswith("-exclude")]
+    assert excluded == ["-exclude=unifi_device.ap", "-exclude=unifi_network.lan"]
+
+    r.plan()
+    assert not any(arg.startswith("-exclude") for arg in calls[1])
+
+
+@pytest.mark.parametrize("generate", [False, True])
 def test_plan_always_refreshes(tmp_path, generate):
     # An inherited TF_CLI_ARGS_plan=-refresh=false lands before these flags;
     # the explicit one after it wins.

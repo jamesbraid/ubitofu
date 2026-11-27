@@ -101,6 +101,7 @@ def test_prepare_reconcile_composes_one_snapshot_plan_and_preview(monkeypatch, t
     preview = object()
     controller = object()
     runner = SimpleNamespace(workdir=tmp_path)
+    session = object()
 
     monkeypatch.setattr(
         pipeline,
@@ -110,7 +111,10 @@ def test_prepare_reconcile_composes_one_snapshot_plan_and_preview(monkeypatch, t
     monkeypatch.setattr(
         pipeline,
         "collect_reconcile_snapshot",
-        lambda *, controller, runner, module: calls.append(("snapshot", module)) or snapshot,
+        lambda *, controller, runner, module, session: calls.append(
+            ("snapshot", (module, session))
+        )
+        or snapshot,
     )
     monkeypatch.setattr(
         pipeline,
@@ -124,13 +128,13 @@ def test_prepare_reconcile_composes_one_snapshot_plan_and_preview(monkeypatch, t
     )
 
     result = pipeline.prepare_reconcile(
-        cfg=_cfg(tmp_path), controller=controller, runner=runner
+        cfg=_cfg(tmp_path), controller=controller, runner=runner, session=session
     )
 
     assert result is preview
     assert calls == [
         ("index", tmp_path),
-        ("snapshot", module),
+        ("snapshot", (module, session)),
         ("plan", snapshot),
         ("render", (snapshot, plan)),
     ]
@@ -295,6 +299,8 @@ def test_reconcile_binds_saved_plan_to_the_runtime_session(monkeypatch, tmp_path
 
     def prepare(**kwargs):
         assert kwargs["runner"].plan_path == session.plan_path
+        # Reconcile publishes its import scaffold under this session's lock.
+        assert kwargs["session"] is session
         return preview
 
     Runner.plan_path = session.plan_path

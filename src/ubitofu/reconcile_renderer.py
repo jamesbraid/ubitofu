@@ -181,9 +181,12 @@ def _render_candidates(
             raise ValueError("append target is already represented in the module")
         chunks: list[bytes] = []
         variables: set[str] = set()
+        schema_by_type = dict(snapshot.schema.resources)
         for address in sorted(appended_resources):
             append = appended_resources[address]
-            resource_text, names = _render_appended_resource(append)
+            resource_text, names = _render_appended_resource(
+                append, schema_by_type.get(append.address.resource_type)
+            )
             chunks.append(resource_text)
             variables.update(names)
             chunks.append(render_import(address, appended_imports[address].import_id).encode())
@@ -403,7 +406,9 @@ def _attribute_insertion(body: bytes, name: str, value: bytes) -> bytes:
     return prefix + b"  " + name.encode() + b" = " + value + b"\n"
 
 
-def _render_appended_resource(append: AppendResource) -> tuple[bytes, set[str]]:
+def _render_appended_resource(
+    append: AppendResource, resource_schema: FrozenObject | None
+) -> tuple[bytes, set[str]]:
     attrs = _thaw_object(append.resource)
     names: set[str] = set()
     safe_attributes: set[str] = set()
@@ -416,8 +421,20 @@ def _render_appended_resource(append: AppendResource) -> tuple[bytes, set[str]]:
         safe_attributes.add(rule.attr)
     if _has_unbound_secret(append.resource, safe_attributes):
         raise ValueError("unbound secret-shaped append attribute")
+    # The provider's read holds a nested block as a list, which only renders
+    # as valid HCL written out as repeated blocks.
+    block_types: tuple[str, ...] = ()
+    if resource_schema is not None:
+        block = _thaw_object(resource_schema)["block"]
+        assert isinstance(block, dict)
+        block_types = tuple(block.get("block_types", {}))
     return (
-        render_resource(append.address.resource_type, append.address.name, attrs).encode(),
+        render_resource(
+            append.address.resource_type,
+            append.address.name,
+            attrs,
+            block_attrs=block_types,
+        ).encode(),
         names,
     )
 

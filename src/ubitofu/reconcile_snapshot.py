@@ -5,14 +5,21 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from .controller import Controller
-from .controller_projection import build_controller_snapshot, project_controller_snapshot
+from .controller_projection import (
+    build_controller_snapshot,
+    controller_only_imports,
+    project_controller_snapshot,
+)
 from .enumerator import enumerate_controller
-from .errors import ExternalDocumentError
+from .errors import ExternalDocumentError, TofuExecutionError
+from .generate import parse_generated_resources
+from .import_emitter import render_import
 from .manifest import spec_for_type
 from .module_index import IndexedSource, ModuleIndex
 from .reconcile_model import (
@@ -34,6 +41,7 @@ from .reconcile_model import (
     SourceResource,
     parse_opentofu_address,
 )
+from .runtime import RuntimeSession, generation_import_scaffold
 from .tofu_json import parse_plan_document, parse_provider_schema
 from .tofu_runner import TofuRunner
 from .values import FrozenObject, FrozenValue, freeze_value
@@ -199,11 +207,15 @@ def normalize_reconcile_snapshot(
 
 
 def collect_reconcile_snapshot(
-    *, controller: Controller, runner: TofuRunner, module: ModuleIndex
+    *,
+    controller: Controller,
+    runner: TofuRunner,
+    module: ModuleIndex,
+    session: RuntimeSession,
 ) -> ReconcileSnapshot:
     """Collect one read-only plan/controller/source snapshot before any persistent write."""
     plan_path = runner.plan_path
-    if plan_path is None:
+    if plan_path is None or plan_path != session.plan_path:
         raise ValueError("reconciliation plan path is not runtime-owned")
     runner.plan(out=plan_path)
     plan = parse_plan_document(runner.show_json(plan_path))
@@ -226,6 +238,14 @@ def collect_reconcile_snapshot(
         controller=controller_snapshot,
         schema=schema,
     )
+    imports = controller_only_imports(projection, plan)
+    if imports:
+        projection = project_controller_snapshot(
+            plan=plan,
+            controller=controller_snapshot,
+            schema=schema,
+            reads=_read_controller_only(runner=runner, session=session, imports=imports),
+        )
     normalized = normalize_reconcile_snapshot(
         plan=plan,
         schema=schema,
@@ -234,6 +254,81 @@ def collect_reconcile_snapshot(
         objects=tuple(enumeration.objects),
     )
     return _capture_source_files(normalized, runner.workdir)
+
+
+def _read_controller_only(
+    *,
+    runner: TofuRunner,
+    session: RuntimeSession,
+    imports: tuple[tuple[OpenTofuAddress, str], ...],
+) -> dict[OpenTofuAddress, FrozenObject]:
+    """Have the provider read every object nothing manages yet, writing no state.
+
+    The raw controller record has the controller's names and types, not the
+    provider's: it holds ``ip_subnet`` where the provider reads ``subnet``,
+    and integer seconds where it reads a duration string. So each object is
+    imported into a plan file, the way generate reads a site, and the plan's
+    values are what an appended block renders.
+    """
+    scaffold = b"\n".join(
+        render_import(address.absolute, import_id).encode()
+        for address, import_id in sorted(imports)
+    )
+    failure: BaseException
+    with generation_import_scaffold(session, scaffold):
+        try:
+            return _plan_imports(
+                runner, session, tuple(sorted(address for address, _ in imports))
+            )
+        except BaseException as exc:
+            # As in generate: an immutable exception must not cross
+            # contextlib's generator traceback assignment on Python 3.14.
+            failure = exc
+    raise failure
+
+
+def _plan_imports(
+    runner: TofuRunner, session: RuntimeSession, addresses: tuple[OpenTofuAddress, ...]
+) -> dict[OpenTofuAddress, FrozenObject]:
+    """Plan the published imports and keep what the provider read for each.
+
+    An import the provider refuses stops the whole plan, and the error does
+    not name the import ("Invalid Import ID" arrives with no address). The
+    module already planned without these imports, so a failed group is split
+    in half, the rest excluded, until each refusal stands alone. A refused
+    object stays unread and blocks on its own.
+    """
+    reads: dict[OpenTofuAddress, FrozenObject] = {}
+    pending = [addresses]
+    while pending:
+        group = pending.pop()
+        for path in (session.plan_path, session.generated_path):
+            if os.path.lexists(path):
+                path.unlink()
+        included = set(group)
+        try:
+            runner.plan(
+                out=session.plan_path,
+                generate_config_out=session.generated_path,
+                exclude=tuple(
+                    address.absolute for address in addresses if address not in included
+                ),
+            )
+        except TofuExecutionError as exc:
+            if exc.exit_code != 1:
+                raise
+            half = len(group) // 2
+            if half:
+                pending.extend((group[:half], group[half:]))
+            continue
+        resources = parse_generated_resources(
+            runner.show_json(session.plan_path),
+            expected_addresses=frozenset(address.absolute for address in group),
+        )
+        reads.update(
+            (parse_opentofu_address(item.address), item.values) for item in resources
+        )
+    return reads
 
 
 def _committed_resources(

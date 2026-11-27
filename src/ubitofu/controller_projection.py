@@ -7,8 +7,10 @@ time (``PlanDocument.plan_time_live``): that document already carries provider
 attribute names, so every settable public attribute is comparable without a
 controller-to-provider field table. The raw controller record decides only
 whether the object still exists, which import identity it has, and, for an
-object nothing manages yet, what name to suggest. Its keys are the
-controller's and are never compared against state.
+object nothing manages yet, what name to suggest. Its keys and value types are
+the controller's, not the provider's, so it is never compared against state
+and never rendered: an object nothing manages yet takes its values from the
+provider's read of it through an import (``reads``), the way ``generate`` does.
 
 The one value-level check that remains is that the plan-time read covers every
 path the managed state holds; a managed value the provider did not read cannot
@@ -45,7 +47,11 @@ from .values import FrozenObject, FrozenValue, freeze_value
 
 
 def project_controller_snapshot(
-    *, plan: PlanDocument, controller: ControllerSnapshot, schema: ProviderSchema
+    *,
+    plan: PlanDocument,
+    controller: ControllerSnapshot,
+    schema: ProviderSchema,
+    reads: Mapping[OpenTofuAddress, FrozenObject] | None = None,
 ) -> ControllerProjection:
     """Match records and keep projection-wide blockers separate from local ones.
 
@@ -53,7 +59,12 @@ def project_controller_snapshot(
     attributed to one projected address. Addressable failures belong only on
     ``ProjectedControllerResource.blocking_reasons`` so an unrelated resource
     does not lose its own classification.
+
+    *reads* holds the provider's import read of each controller-only object,
+    keyed by the address ``controller_only_imports`` named for it. One without
+    a read is present but incomparable.
     """
+    reads = {} if reads is None else reads
     schema_by_type = dict(schema.resources)
     candidates = _candidate_values(plan)
     plan_time_live = dict(plan.plan_time_live)
@@ -110,14 +121,7 @@ def project_controller_snapshot(
         _block_choices(projected_by_address, matches[key], key[1])
 
     seen_records: set[tuple[str, str]] = set()
-    unmatched_records: list[
-        tuple[
-            ControllerRecord,
-            FrozenObject,
-            tuple[tuple[str | int, ...], ...],
-            tuple[ReasonCode, ...],
-        ]
-    ] = []
+    unmatched_records: list[tuple[ControllerRecord, ResourceSpec, FrozenObject]] = []
     matched_keys: set[tuple[str, str]] = set()
     for record in sorted(
         controller.records,
@@ -150,20 +154,7 @@ def project_controller_snapshot(
             continue
         spec = spec_for_type(record.resource_type)
         if not choices:
-            # A controller object no address manages. The raw record is the
-            # only observation there is, so it is projected through the
-            # provider schema by attribute name.
-            try:
-                values, paths = _project_record(spec, record.raw, resource_schema)
-            except (KeyError, TypeError, ValueError):
-                projection_blockers.add(
-                    ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION
-                )
-                continue
-            unmatched_blockers = _controller_only_blockers(
-                spec, values, resource_schema
-            )
-            unmatched_records.append((record, values, paths, unmatched_blockers))
+            unmatched_records.append((record, spec, resource_schema))
             continue
         address, managed = choices[0]
         matched_keys.add(key)
@@ -201,34 +192,21 @@ def project_controller_snapshot(
 
     reserved = {address.absolute for address in candidates}
     targets: list[ImportTarget] = []
-    unmatched_by_key: dict[
-        tuple[str, str],
-        tuple[
-            FrozenObject,
-            tuple[tuple[str | int, ...], ...],
-            tuple[ReasonCode, ...],
-        ],
-    ] = {}
-    for record, values, paths, unmatched_reasons in unmatched_records:
+    unmatched_by_key: dict[tuple[str, str], tuple[ResourceSpec, FrozenObject]] = {}
+    for record, spec, resource_schema in unmatched_records:
         if record.name_hint is None:
             projection_blockers.add(ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION)
             continue
         target = ImportTarget(record.resource_type, record.name_hint, record.import_id)
         targets.append(target)
-        unmatched_by_key[(record.resource_type, record.import_id)] = (
-            values,
-            paths,
-            unmatched_reasons,
-        )
+        unmatched_by_key[(record.resource_type, record.import_id)] = (spec, resource_schema)
     for target, slug in assign_slugs(targets, reserved=reserved):
-        values, paths, unmatched_reasons = unmatched_by_key[
-            (target.resource_type, target.import_id)
-        ]
+        spec, resource_schema = unmatched_by_key[(target.resource_type, target.import_id)]
         address = parse_opentofu_address(f"{target.resource_type}.{slug}")
         _add_projected(
             projected_by_address,
-            ProjectedControllerResource(
-                address, values, paths, True, target.import_id, unmatched_reasons
+            _controller_only_projection(
+                address, target.import_id, spec, resource_schema, reads.get(address)
             ),
         )
 
@@ -250,6 +228,50 @@ def project_controller_snapshot(
     blocking = tuple(sorted(projection_blockers, key=lambda item: item.value))
     digest = _projection_digest(projected, blocking)
     return ControllerProjection(tuple(projected), blocking, digest)
+
+
+def controller_only_imports(
+    projection: ControllerProjection, plan: PlanDocument
+) -> tuple[tuple[OpenTofuAddress, str], ...]:
+    """Name the import each controller-only object needs for a provider read.
+
+    These are the projected addresses the plan does not hold. Each keeps the
+    address the projection assigned it, so the read comes back to the same
+    address when the projection runs again with it.
+    """
+    managed = set(_candidate_values(plan))
+    return tuple(
+        (item.address, item.import_id)
+        for item in projection.resources
+        if item.address not in managed and item.present and item.import_id is not None
+    )
+
+
+def _controller_only_projection(
+    address: OpenTofuAddress,
+    import_id: str,
+    spec: ResourceSpec,
+    resource_schema: FrozenObject,
+    read: FrozenObject | None,
+) -> ProjectedControllerResource:
+    if read is None:
+        return _blocked_projection(
+            address,
+            ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,
+            present=True,
+            import_id=import_id,
+        )
+    try:
+        values, paths = _project_provider_value(spec, read, resource_schema)
+        blockers = _controller_only_blockers(spec, values, resource_schema)
+    except (KeyError, TypeError, ValueError):
+        return _blocked_projection(
+            address,
+            ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,
+            present=True,
+            import_id=import_id,
+        )
+    return ProjectedControllerResource(address, values, paths, True, import_id, blockers)
 
 
 def _blocked_projection(
@@ -378,19 +400,6 @@ def _provider_identity(spec: ResourceSpec, values: FrozenObject) -> str | None:
     raw = _object_dict(values)
     site = str(raw.get("site") or raw.get("id") or "")
     return derive_identity(spec.id_rule, raw, site)
-
-
-def _project_record(
-    spec: ResourceSpec, raw: FrozenObject, resource_schema: FrozenObject
-) -> tuple[FrozenObject, tuple[tuple[str | int, ...], ...]]:
-    raw_object = _object_dict(raw)
-    schema_object = _object_dict(resource_schema)
-    for policy in spec.controller_fields:
-        value = _path_get(raw_object, policy.controller_path)
-        if value is _MISSING:
-            continue
-        _path_set(raw_object, policy.provider_path, _coerce(value, policy.coercion))
-    return _project_provider_mapping(spec, raw_object, schema_object)
 
 
 def _project_provider_value(
@@ -601,64 +610,6 @@ def _secret_shaped(name: str, value: object) -> bool:
     if isinstance(value, list):
         return any(_secret_shaped(name, item) for item in value)
     return False
-
-
-_MISSING = object()
-
-
-def _path_get(value: object, path: tuple[str | int, ...]) -> object:
-    current = value
-    for part in path:
-        if isinstance(part, str) and isinstance(current, dict) and part in current:
-            current = current[part]
-        elif isinstance(part, int) and isinstance(current, list) and 0 <= part < len(current):
-            current = current[part]
-        else:
-            return _MISSING
-    return current
-
-
-def _path_set(value: dict[str, object], path: tuple[str | int, ...], replacement: object) -> None:
-    if not path or not all(isinstance(part, str) for part in path):
-        raise ValueError("controller provider path must address object fields")
-    string_path = tuple(part for part in path if isinstance(part, str))
-    current = value
-    for part in string_path[:-1]:
-        child = current.setdefault(part, {})
-        if not isinstance(child, dict):
-            raise ValueError("controller provider path conflicts with scalar")
-        current = child
-    current[string_path[-1]] = replacement
-
-
-def _coerce(value: object, coercion: str) -> object:
-    if coercion == "identity":
-        return value
-    if coercion == "bool":
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str) and value.lower() in {"true", "false"}:
-            return value.lower() == "true"
-        if isinstance(value, int) and value in {0, 1}:
-            return bool(value)
-        raise ValueError("controller boolean coercion failed")
-    if coercion == "int":
-        if isinstance(value, bool):
-            raise ValueError("controller integer coercion failed")
-        return int(value) if isinstance(value, str | int) else _raise_coercion("integer")
-    if coercion == "string":
-        if isinstance(value, str | int | float | bool):
-            return str(value)
-        raise ValueError("controller string coercion failed")
-    if coercion == "set":
-        if not isinstance(value, list | tuple):
-            raise ValueError("controller set coercion failed")
-        return sorted(set(value), key=repr)
-    raise ValueError("unknown controller coercion")
-
-
-def _raise_coercion(kind: str) -> object:
-    raise ValueError(f"controller {kind} coercion failed")
 
 
 def _leaf_paths(value: object, prefix: tuple[str | int, ...] = ()) -> set[tuple[str | int, ...]]:

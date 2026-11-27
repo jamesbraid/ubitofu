@@ -2,6 +2,7 @@
 # Copyright (C) 2026 James Braid
 """Live reconcile scenarios (S1..)."""
 import json
+import re
 
 import pytest
 
@@ -84,21 +85,6 @@ def _planned_changes(sbx):
             if rc["change"]["actions"] != ["no-op"]}
 
 
-# Reconcile renders an object nothing manages yet from the raw controller
-# record, matched to provider attributes by name, and only the managed half
-# reads through the provider. On the default network that writes the
-# controller's integer seconds into ipv6_ra_preferred_lifetime, which the
-# provider takes as a duration string, and drops subnet, whose controller key
-# is ip_subnet. Strict, so the fix flips these back on.
-_CONTROLLER_ONLY_FROM_RAW = pytest.mark.xfail(
-    strict=True,
-    raises=RuntimeError,
-    reason="appended controller-only objects are rendered from the raw "
-    "controller record, not the provider's read",
-)
-
-
-@_CONTROLLER_ONLY_FROM_RAW
 def test_ui_edit_is_captured_into_hcl_not_reverted(seeded_controller, seeder,
                                                    make_sandbox, capsys):
     site = seeder.add_site("ui-edit-capture")
@@ -122,7 +108,6 @@ def test_ui_edit_is_captured_into_hcl_not_reverted(seeded_controller, seeder,
     assert _planned_changes(sbx) == {}
 
 
-@_CONTROLLER_ONLY_FROM_RAW
 def test_ui_created_object_is_appended_with_references_not_ids(seeded_controller, seeder,
                                                                make_sandbox, capsys):
     site = seeder.add_site("append-references")
@@ -141,8 +126,11 @@ def test_ui_created_object_is_appended_with_references_not_ids(seeded_controller
               if chunk.startswith('"unifi_port_profile"')]
     # Reconcile appends the profile and the network it carries in the same
     # run, so the profile names the network by reference. The ids appear
-    # only in the import blocks.
-    assert "native_networkconf_id = unifi_network.default.id" in port, appended
+    # only in the import blocks. The block holds every attribute the provider
+    # reads, so `=` is aligned past the name.
+    assert re.search(r"\n  native_networkconf_id += unifi_network\.default\.id\n", port), (
+        appended
+    )
     assert appended.count(lan["_id"]) == 1, appended
     assert appended.count(profile["_id"]) == 1, appended
     assert (sbx.workdir / "main.tf").read_text() == _group_hcl("lab-hosts")

@@ -281,13 +281,6 @@ class CollectionIdentityPolicy:
 
 
 @dataclass(frozen=True)
-class ControllerFieldPolicy:
-    controller_path: tuple[str | int, ...]
-    provider_path: tuple[str | int, ...]
-    coercion: Literal["identity", "bool", "int", "string", "set"]
-
-
-@dataclass(frozen=True)
 class NaturalKeyPolicy:
     """Top-level provider attributes that name one object across a controller re-key."""
 

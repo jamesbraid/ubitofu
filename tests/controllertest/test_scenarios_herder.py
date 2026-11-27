@@ -10,6 +10,8 @@ and then into generated HCL.
 Needs a real Docker daemon (marker `herder`), so it is excluded wherever the
 runner has no socket — see the controller job in .github/workflows/ci.yml.
 """
+import json
+
 import pytest
 
 from ubitofu.errors import TofuExecutionError
@@ -80,6 +82,43 @@ def test_herded_devices_reach_the_fail_closed_generation_snapshot(
         assert resource is not None, f"{device.model} {device.mac} is missing from the snapshot"
         rendered, _ = _render_generated_resource(resource, schema)
         assert device.mac.encode() in rendered
+
+
+def test_reconcile_reads_every_unmanaged_object_through_the_provider(
+    adopted_sim_fleet, make_sandbox, capsys
+):
+    # Reconcile reads each object nothing manages yet through a provider
+    # import. An import the provider refuses fails the whole plan without
+    # saying which import it was, so one refused device must not cost the rest
+    # of the site its read. Provider 0.114 refuses every device by MAC.
+    controller, devices = adopted_sim_fleet
+    sbx = make_sandbox(controller, controller.site)
+    (sbx.workdir / "main.tf").write_text(
+        'resource "unifi_firewall_group" "herded" {\n'
+        '  name    = "herded-hosts"\n'
+        '  type    = "address-group"\n'
+        '  members = ["10.0.0.10"]\n'
+        "}\n"
+    )
+    sbx.init()
+    sbx.apply()
+    try:
+        capsys.readouterr()
+        sbx.ubitofu("reconcile", "--dry-run")
+        outcome = json.loads(capsys.readouterr().out)["outcome"]
+    finally:
+        sbx.tofu("destroy", "-auto-approve", "-input=false")
+
+    reasons = {i["address"]: i["reason_code"] for i in outcome["items"] if i["address"]}
+    device_reasons = [r for a, r in reasons.items() if a.startswith("unifi_device.")]
+    assert len(device_reasons) == len(devices), reasons
+    assert set(device_reasons) <= {
+        "live_resource_new",
+        "incomparable_controller_observation",
+    }, reasons
+    others = {a: r for a, r in reasons.items() if not a.startswith("unifi_device.")}
+    assert "unifi_network.default" in others, reasons
+    assert set(others.values()) == {"live_resource_new"}, reasons
 
 
 def test_ready_identities_are_unique_per_device(sim_fleet):

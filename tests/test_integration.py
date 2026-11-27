@@ -14,6 +14,7 @@ import pytest
 
 from ubitofu.controller_projection import (
     build_controller_snapshot,
+    controller_only_imports,
     project_controller_snapshot,
 )
 from ubitofu.coverage import CoverageReport
@@ -275,6 +276,14 @@ def _reconcile_zone(tmp_path, plan_document):
         name_hints={("unifi_firewall_zone", _UUID): "iot"},
     )
     projection = project_controller_snapshot(plan=plan, controller=controller, schema=schema)
+    # What the provider reads back when the unmanaged zone is imported.
+    reads = {
+        address: _object({"id": import_id, "name": "iot", "network_ids": []})
+        for address, import_id in controller_only_imports(projection, plan)
+    }
+    projection = project_controller_snapshot(
+        plan=plan, controller=controller, schema=schema, reads=reads
+    )
     normalized = normalize_reconcile_snapshot(
         plan=plan, schema=schema, live=projection, module=module
     )

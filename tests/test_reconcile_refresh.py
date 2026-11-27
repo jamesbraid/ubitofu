@@ -23,6 +23,7 @@ import pytest
 
 from ubitofu.controller_projection import (
     build_controller_snapshot,
+    controller_only_imports,
     project_controller_snapshot,
 )
 from ubitofu.module_index import index_effective_module
@@ -31,6 +32,7 @@ from ubitofu.reconcile_planner import build_reconcile_plan
 from ubitofu.reconcile_renderer import ReconcilePreview, render_reconcile
 from ubitofu.reconcile_snapshot import _capture_source_files, normalize_reconcile_snapshot
 from ubitofu.tofu_json import parse_plan_document, parse_provider_schema
+from ubitofu.values import FrozenObject
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "reconcile" / "refresh"
 _ADDRESS = "unifi_firewall_group.lab"
@@ -68,6 +70,18 @@ def _reconcile(
         name_hints={(resource_type, record["_id"]): record["name"] for record in records},
     )
     projection = project_controller_snapshot(plan=plan, controller=controller, schema=schema)
+    # An unmanaged record is read through a provider import. The previous
+    # run's read of the same group stands in for it, under the record's id.
+    previous = {address.absolute: values for address, values in plan.previous_run_state.resources}
+    reads = {
+        address: FrozenObject(
+            tuple(sorted({**dict(previous[_ADDRESS].items), "id": import_id}.items()))
+        )
+        for address, import_id in controller_only_imports(projection, plan)
+    }
+    projection = project_controller_snapshot(
+        plan=plan, controller=controller, schema=schema, reads=reads
+    )
     normalized = normalize_reconcile_snapshot(
         plan=plan, schema=schema, live=projection, module=module
     )

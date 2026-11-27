@@ -6,7 +6,6 @@ from typing import Literal
 
 from .reconcile_model import (
     CollectionIdentityPolicy,
-    ControllerFieldPolicy,
     GenerationNormalizationPolicy,
     LifecyclePolicy,
     NaturalKeyPolicy,
@@ -45,7 +44,6 @@ class ResourceSpec:
         GenerationNormalizationPolicy("identity")
     )
     collection_identities: tuple[CollectionIdentityPolicy, ...] = ()
-    controller_fields: tuple[ControllerFieldPolicy, ...] = ()
     # What still names the object when the controller replaces its id, as
     # UniFi Network 11 does when it moves ObjectIds to UUIDs. Reconcile pairs a
     # state address whose id vanished with an unmanaged record on this key.
@@ -85,17 +83,6 @@ def _validate_spec(spec: ResourceSpec) -> None:
         ):
             raise ValueError("manifest collection identity policy is invalid")
         collection_paths.add(collection_policy.attribute_path)
-    provider_paths: set[tuple[str | int, ...]] = set()
-    for controller_policy in spec.controller_fields:
-        if (
-            not isinstance(controller_policy, ControllerFieldPolicy)
-            or not controller_policy.controller_path
-            or not controller_policy.provider_path
-            or controller_policy.provider_path in provider_paths
-            or controller_policy.coercion not in {"identity", "bool", "int", "string", "set"}
-        ):
-            raise ValueError("manifest controller field policy is invalid")
-        provider_paths.add(controller_policy.provider_path)
     if spec.natural_key is not None:
         if (
             not isinstance(spec.natural_key, NaturalKeyPolicy)
@@ -134,7 +121,6 @@ MANIFEST: tuple[ResourceSpec, ...] = (
         "rest/networkconf",
         "_id",
         discriminator=_policy({"purpose": "corporate|vlan-only"}),
-        controller_fields=(ControllerFieldPolicy(("enabled",), ("enabled",), "bool"),),
         reference_backlinks=("firewall_zone_id",),
     ),
     ResourceSpec("unifi_wan", "rest/networkconf", "_id",
@@ -173,12 +159,7 @@ MANIFEST: tuple[ResourceSpec, ...] = (
     ResourceSpec("unifi_bgp", "v2/api/site/{site}/bgp/config", "site",
                  skip_if_empty=True, natural_key=None),
     # global / special
-    # The controller calls the site's display name `desc`; the provider's
-    # required attribute is `description`.
-    ResourceSpec("unifi_site", "api/self/sites", "_id", site_scoped=False,
-                 controller_fields=(
-                     ControllerFieldPolicy(("desc",), ("description",), "string"),
-                 )),
+    ResourceSpec("unifi_site", "api/self/sites", "_id", site_scoped=False),
     ResourceSpec("unifi_radius_user", "rest/account", "_id"),
     # v2 with filters
     ResourceSpec("unifi_firewall_policy",

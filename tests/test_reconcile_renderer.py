@@ -167,6 +167,58 @@ def test_append_declares_only_renderer_owned_secret_binding(tmp_path) -> None:
     )
 
 
+def test_append_writes_a_provider_nested_block_as_repeated_blocks(tmp_path) -> None:
+    """Catches `schedule = [...]`, which OpenTofu rejects for a block type."""
+    from ubitofu.reconcile_model import ProviderSchema
+    from ubitofu.reconcile_renderer import render_reconcile
+
+    # unifi_wlan's schedule block as provider 0.114.0 declares it.
+    schema = freeze_value({"block": {
+        "attributes": {"name": {"type": "string", "required": True}},
+        "block_types": {"schedule": {"nesting_mode": "list", "block": {"attributes": {
+            "day_of_week": {"type": "string", "required": True},
+            "duration": {"type": "string", "required": True},
+            "start_hour": {"type": "number", "required": True},
+        }}}},
+    }})
+    snapshot = replace(
+        _snapshot(tmp_path, b"terraform {}\n"),
+        schema=ProviderSchema((("unifi_wlan", schema),)),
+    )
+    address = parse_opentofu_address("unifi_wlan.guest")
+    resource = freeze_value({
+        "name": "guest",
+        "schedule": [{"day_of_week": "mon", "duration": "1h0m0s", "start_hour": 8}],
+    })
+    plan = ReconcilePlan((
+        ResourceDecision(
+            address,
+            Disposition.APPEND,
+            ReasonCode.LIVE_RESOURCE_NEW,
+            (AppendResource(address, resource), AppendImport(address, "synthetic-id")),
+            (),
+        ),
+    ))
+
+    preview = render_reconcile(snapshot=snapshot, plan=plan)
+    candidates = {item.relative_path: item.candidate for item in preview.files}
+
+    assert candidates[PurePosixPath("reconciled_new.tf")] == (
+        b"# ubitofu: reconcile-preview v1\n\n"
+        b'resource "unifi_wlan" "guest" {\n'
+        b'  name       = "guest"\n'
+        b"  passphrase = var.wlan_guest_psk\n"
+        b"\n"
+        b"  schedule {\n"
+        b'    day_of_week = "mon"\n'
+        b'    duration    = "1h0m0s"\n'
+        b"    start_hour  = 8\n"
+        b"  }\n"
+        b"}\n"
+        b"import {\n  to = unifi_wlan.guest\n  id = \"synthetic-id\"\n}\n"
+    )
+
+
 def test_append_blocks_unknown_secret_shaped_values_without_rendering_them(tmp_path) -> None:
     """Catches a provider field that escapes projection sensitivity metadata."""
     from ubitofu.reconcile_renderer import render_reconcile

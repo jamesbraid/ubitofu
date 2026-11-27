@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 import pytest
 
 from ubitofu.enumerator import EnumerationResult, ImportTarget
-from ubitofu.errors import ExternalDocumentError
+from ubitofu.errors import ExternalDocumentError, TofuExecutionError
 from ubitofu.module_index import IndexedResource, IndexedSource, ModuleIndex, index_effective_module
 from ubitofu.outcomes import decode_receipt, reconcile_outcome, render_human, render_json
 from ubitofu.reconcile_model import (
@@ -27,6 +27,7 @@ from ubitofu.reconcile_model import (
 from ubitofu.reconcile_planner import build_reconcile_plan
 from ubitofu.reconcile_renderer import ReconcilePreview
 from ubitofu.reconcile_snapshot import collect_reconcile_snapshot, normalize_reconcile_snapshot
+from ubitofu.runtime import runtime_session
 from ubitofu.tofu_json import parse_plan_document, parse_provider_schema
 from ubitofu.values import FrozenObject, freeze_value
 
@@ -1380,77 +1381,155 @@ def test_normalization_keeps_current_and_deposed_instances_as_distinct_observati
     ]
 
 
+_NETWORK_SCHEMA = {
+    "format_version": "1.0",
+    "provider_schemas": {"synthetic/provider": {"resource_schemas": {
+        "unifi_network": {"block": {"attributes": {
+            "id": {"type": "string", "computed": True},
+            "name": {"type": "string", "optional": True},
+            "subnet": {"type": "string", "optional": True},
+        }}}
+    }}},
+}
+_MANAGED_PLAN = {
+    "format_version": "1.0",
+    "errored": False,
+    "prior_state": {
+        "format_version": "1.0",
+        "values": {"root_module": {"resources": [{
+            "address": "unifi_network.lan",
+            "mode": "managed",
+            "type": "unifi_network",
+            "name": "lan",
+            "values": {"id": "synthetic-id", "name": "lan"},
+        }]}},
+    },
+    "resource_changes": [{
+        "address": "unifi_network.lan",
+        "mode": "managed",
+        "type": "unifi_network",
+        "name": "lan",
+        "change": {
+            "actions": ["no-op"],
+            "before": {"id": "synthetic-id", "name": "lan"},
+            "after": {"id": "synthetic-id", "name": "lan"},
+            "after_unknown": {},
+        },
+    }],
+}
+
+
+class _Runner:
+    """A tofu that plans the managed network and imports what the scaffold names.
+
+    *reads* is what the provider reads back for each import address; an
+    address in *refused* fails any plan that includes it, the way 0.114
+    refuses a device MAC with no address in the error.
+    """
+
+    def __init__(self, session, reads, refused=()):
+        self.workdir = session.workdir
+        self.plan_path = session.plan_path
+        self.session = session
+        self.reads = reads
+        self.refused = set(refused)
+        self.included = None
+        self.imports = []
+        self.scaffolds = []
+
+    def plan(self, *, out=None, generate_config_out=None, exclude=()):
+        assert out == self.session.plan_path
+        assert not out.exists()
+        scaffold = self.workdir / "ubitofu-imports.tf"
+        if generate_config_out is None:
+            assert not scaffold.exists()
+            assert exclude == ()
+        else:
+            assert generate_config_out == self.session.generated_path
+            assert not generate_config_out.exists()
+            published = scaffold.read_bytes()
+            self.scaffolds.append(published)
+            included = {address for address in self.reads if address not in exclude}
+            assert set(exclude) <= set(self.reads)
+            for address in self.reads:
+                assert f"to = {address}\n".encode() in published
+            self.imports.append(tuple(sorted(included)))
+            if included & self.refused:
+                raise TofuExecutionError("plan", 1, "execution failed")
+            generate_config_out.write_bytes(b"# generated\n")
+            generate_config_out.chmod(0o600)
+            self.included = included
+        out.write_bytes(b"private saved plan")
+        out.chmod(0o600)
+        return 2
+
+    def show_json(self, path):
+        assert path == self.session.plan_path
+        if self.included is None:
+            return _MANAGED_PLAN
+        resources = [
+            {
+                "address": address,
+                "mode": "managed",
+                "type": address.split(".")[0],
+                "name": address.split(".")[1],
+                "values": self.reads[address],
+            }
+            for address in sorted(self.included)
+        ]
+        # The plan also carries the managed network; only the imports count.
+        resources.append({
+            "address": "unifi_network.lan",
+            "mode": "managed",
+            "type": "unifi_network",
+            "name": "lan",
+            "values": {"id": "synthetic-id", "name": "lan"},
+        })
+        return {
+            "format_version": "1.0",
+            "errored": False,
+            # A child module the module already held: only the imports count.
+            "planned_values": {"root_module": {
+                "resources": resources,
+                "child_modules": [{"address": "module.other", "resources": []}],
+            }},
+        }
+
+    def providers_schema(self):
+        return _NETWORK_SCHEMA
+
+    def show_state_json(self):
+        raise AssertionError("collector must not query current backend state")
+
+
+def _enumerate(monkeypatch, records, objects=()):
+    enumeration = EnumerationResult(
+        targets=[
+            ImportTarget(record.resource_type, record.name_hint, record.import_id)
+            for record in records
+        ],
+        records=list(records),
+        covered_resource_types=["unifi_network"],
+        objects=list(objects),
+    )
+    monkeypatch.setattr(
+        "ubitofu.reconcile_snapshot.enumerate_controller",
+        lambda controller, *, capture_records: enumeration,
+    )
+
+
+def _network_record(import_id, name, **raw):
+    return ControllerRecord(
+        "unifi_network", import_id, _object({"_id": import_id, "name": name, **raw}), name
+    )
+
+
 def test_collector_uses_saved_plan_and_captures_exact_source_identity_without_state_query(
     monkeypatch, tmp_path
 ):
     source = b'resource "unifi_network" "lan" {\n  name = "lan"\n}\n'
     (tmp_path / "main.tf").write_bytes(source)
     module = index_effective_module(workdir=tmp_path)
-
-    class Runner:
-        workdir = tmp_path
-        plan_path = tmp_path / ".ubitofu" / "tmp" / "session" / "tf.plan"
-
-        def plan(self, *, out=None, generate_config_out=None):
-            assert out == self.plan_path
-            assert generate_config_out is None
-            out.parent.mkdir(parents=True)
-            out.write_bytes(b"private saved plan")
-            out.chmod(0o600)
-            return 0
-
-        def show_json(self, path):
-            return {
-                "format_version": "1.0",
-                "errored": False,
-                "prior_state": {
-                    "format_version": "1.0",
-                    "values": {"root_module": {"resources": [{
-                        "address": "unifi_network.lan",
-                        "mode": "managed",
-                        "type": "unifi_network",
-                        "name": "lan",
-                        "values": {"id": "synthetic-id", "name": "lan"},
-                    }]}},
-                },
-                "resource_changes": [{
-                    "address": "unifi_network.lan",
-                    "mode": "managed",
-                    "type": "unifi_network",
-                    "name": "lan",
-                    "change": {
-                        "actions": ["no-op"],
-                        "before": {"id": "synthetic-id", "name": "lan"},
-                        "after": {"id": "synthetic-id", "name": "lan"},
-                        "after_unknown": {},
-                    },
-                }],
-            }
-
-        def providers_schema(self):
-            return {
-                "format_version": "1.0",
-                "provider_schemas": {"synthetic/provider": {"resource_schemas": {
-                    "unifi_network": {"block": {"attributes": {
-                        "id": {"type": "string", "computed": True},
-                        "name": {"type": "string", "optional": True},
-                    }}}
-                }}},
-            }
-
-        def show_state_json(self):
-            raise AssertionError("collector must not query current backend state")
-
-    record = ControllerRecord(
-        "unifi_network",
-        "synthetic-id",
-        _object({"_id": "synthetic-id", "name": "lan"}),
-    )
-    new_record = ControllerRecord(
-        "unifi_network",
-        "new-id",
-        _object({"_id": "new-id", "name": "guest"}),
-    )
     zone = ControllerObject(
         "v2/api/site/{site}/firewall/zone",
         ("unifi_firewall_zone",),
@@ -1458,26 +1537,38 @@ def test_collector_uses_saved_plan_and_captures_exact_source_identity_without_st
         "External",
         "default",
     )
-    enumeration = EnumerationResult(
-        targets=[
-            ImportTarget("unifi_network", "lan", "synthetic-id"),
-            ImportTarget("unifi_network", "Guest WiFi", "new-id"),
-        ],
-        records=[record, new_record],
-        covered_resource_types=["unifi_network"],
-        objects=[zone],
-    )
-    monkeypatch.setattr(
-        "ubitofu.reconcile_snapshot.enumerate_controller",
-        lambda controller, *, capture_records: enumeration,
+    _enumerate(
+        monkeypatch,
+        (
+            _network_record("synthetic-id", "lan"),
+            # The controller's own key for the subnet is not the provider's.
+            _network_record("new-id", "Guest WiFi", ip_subnet="10.0.20.1/24"),
+        ),
+        (zone,),
     )
 
-    snapshot = collect_reconcile_snapshot(
-        controller=object(), runner=Runner(), module=module
-    )
-    assert Runner.plan_path.stat().st_mode & 0o777 == 0o600
+    with runtime_session(tmp_path) as session:
+        runner = _Runner(
+            session,
+            {
+                "unifi_network.guest_wifi": {
+                    "id": "new-id",
+                    "name": "Guest WiFi",
+                    "subnet": "10.0.20.1/24",
+                }
+            },
+        )
+        snapshot = collect_reconcile_snapshot(
+            controller=object(), runner=runner, module=module, session=session
+        )
+        assert session.plan_path.stat().st_mode & 0o777 == 0o600
+        assert not (tmp_path / "ubitofu-imports.tf").exists()
     (tmp_path / "main.tf").write_bytes(b"changed after collection")
 
+    assert runner.imports == [("unifi_network.guest_wifi",)]
+    assert runner.scaffolds == [
+        b'import {\n  to = unifi_network.guest_wifi\n  id = "new-id"\n}\n'
+    ]
     observations = {item.address.absolute: item for item in snapshot.resources}
     committed = observations["unifi_network.lan"].committed
     assert committed is not None
@@ -1486,11 +1577,123 @@ def test_collector_uses_saved_plan_and_captures_exact_source_identity_without_st
     assert committed.file.size == len(source)
     fresh = observations["unifi_network.guest_wifi"]
     assert fresh.fresh_present is True
-    assert fresh.fresh == _object({"name": "guest"})
+    assert fresh.fresh == _object({"name": "Guest WiFi", "subnet": "10.0.20.1/24"})
     assert fresh.import_id == "new-id"
+    assert fresh.blocking_reasons == ()
     # Appended references resolve against these, so they survive source capture.
     assert snapshot.objects == (zone,)
-    assert snapshot.schema == parse_provider_schema(Runner().providers_schema())
+    assert snapshot.schema == parse_provider_schema(_NETWORK_SCHEMA)
+
+
+def test_collector_without_unmanaged_objects_plans_no_imports(monkeypatch, tmp_path):
+    (tmp_path / "main.tf").write_bytes(b'resource "unifi_network" "lan" {\n  name = "lan"\n}\n')
+    module = index_effective_module(workdir=tmp_path)
+    _enumerate(monkeypatch, (_network_record("synthetic-id", "lan"),))
+
+    with runtime_session(tmp_path) as session:
+        runner = _Runner(session, {})
+        snapshot = collect_reconcile_snapshot(
+            controller=object(), runner=runner, module=module, session=session
+        )
+
+    assert runner.imports == []
+    assert [item.address.absolute for item in snapshot.resources] == ["unifi_network.lan"]
+
+
+def test_collector_isolates_each_refused_import_and_keeps_the_other_reads(
+    monkeypatch, tmp_path
+):
+    (tmp_path / "main.tf").write_bytes(b'resource "unifi_network" "lan" {\n  name = "lan"\n}\n')
+    module = index_effective_module(workdir=tmp_path)
+    names = ("alpha", "bravo", "charlie", "delta")
+    _enumerate(
+        monkeypatch,
+        (
+            _network_record("synthetic-id", "lan"),
+            *(_network_record(f"{name}-id", name) for name in names),
+        ),
+    )
+
+    with runtime_session(tmp_path) as session:
+        runner = _Runner(
+            session,
+            {
+                f"unifi_network.{name}": {"id": f"{name}-id", "name": name.upper()}
+                for name in names
+            },
+            refused={"unifi_network.charlie"},
+        )
+        snapshot = collect_reconcile_snapshot(
+            controller=object(), runner=runner, module=module, session=session
+        )
+        assert not (tmp_path / "ubitofu-imports.tf").exists()
+
+    # One scaffold holds every import; the plans differ only in what they exclude.
+    assert set(runner.scaffolds) == {
+        b"\n".join(
+            f'import {{\n  to = unifi_network.{name}\n  id = "{name}-id"\n}}\n'.encode()
+            for name in names
+        )
+    }
+    # Halves, last half first, until the refusal stands alone.
+    assert runner.imports == [
+        ("unifi_network.alpha", "unifi_network.bravo", "unifi_network.charlie",
+         "unifi_network.delta"),
+        ("unifi_network.charlie", "unifi_network.delta"),
+        ("unifi_network.delta",),
+        ("unifi_network.charlie",),
+        ("unifi_network.alpha", "unifi_network.bravo"),
+    ]
+    observations = {item.address.absolute: item for item in snapshot.resources}
+    for name in ("alpha", "bravo", "delta"):
+        read = observations[f"unifi_network.{name}"]
+        assert read.fresh == _object({"name": name.upper()})
+        assert read.blocking_reasons == ()
+    refused = observations["unifi_network.charlie"]
+    assert refused.fresh_present is True
+    assert refused.fresh is None
+    assert refused.import_id == "charlie-id"
+    assert refused.blocking_reasons == (ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,)
+
+
+def test_collector_raises_a_plan_failure_that_is_not_a_refusal(monkeypatch, tmp_path):
+    (tmp_path / "main.tf").write_bytes(b'resource "unifi_network" "lan" {\n  name = "lan"\n}\n')
+    module = index_effective_module(workdir=tmp_path)
+    _enumerate(
+        monkeypatch,
+        (_network_record("synthetic-id", "lan"), _network_record("new-id", "guest")),
+    )
+
+    class Broken(_Runner):
+        def plan(self, *, out=None, generate_config_out=None, exclude=()):
+            if generate_config_out is not None:
+                raise TofuExecutionError("plan", 2, "unsafe output path")
+            return super().plan(out=out)
+
+    with runtime_session(tmp_path) as session:
+        runner = Broken(session, {"unifi_network.guest": {"id": "new-id", "name": "guest"}})
+        with pytest.raises(TofuExecutionError) as raised:
+            collect_reconcile_snapshot(
+                controller=object(), runner=runner, module=module, session=session
+            )
+        assert raised.value.exit_code == 2
+        assert not (tmp_path / "ubitofu-imports.tf").exists()
+
+
+def test_collector_requires_the_session_plan_path(monkeypatch, tmp_path):
+    module = index_effective_module(workdir=tmp_path)
+    with runtime_session(tmp_path) as session:
+        runner = _Runner(session, {})
+        runner.plan_path = tmp_path / "elsewhere.plan"
+        with pytest.raises(ValueError, match="not runtime-owned"):
+            collect_reconcile_snapshot(
+                controller=object(), runner=runner, module=module, session=session
+            )
+        runner.plan_path = None
+        with pytest.raises(ValueError, match="not runtime-owned"):
+            collect_reconcile_snapshot(
+                controller=object(), runner=runner, module=module, session=session
+            )
 
 
 def test_collector_captures_exact_native_hcl_attribute_token_ownership(tmp_path):
