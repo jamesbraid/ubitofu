@@ -44,6 +44,7 @@ from ubitofu.references import (
     BrokenEdge,
     ManagedObject,
     _break_cycles,
+    _existing_edges,
     _string_leaf,
     importing_object,
     managed_object,
@@ -1637,6 +1638,76 @@ def test_without_owners_every_block_is_rewritten(tmp_path: Path) -> None:
             b'resource "unifi_firewall_zone" "internal" {\n  name = "Internal"\n}\n',
         ),
     )
+
+
+def test_a_reference_the_module_already_holds_closes_a_cycle(tmp_path: Path) -> None:
+    """Catches rekey turning a cycle-breaking literal back into a reference.
+
+    Generate kept the network's zone id literal because the zone already names
+    the network. Re-keying that module saw only its own new edge, rewrote the
+    literal into a reference, and OpenTofu rejected the module as a cycle.
+    """
+    zone = _HEX["zone_iot"]
+    source = (
+        f'resource "unifi_network" "iot" {{\n  firewall_zone_id = "{zone}"\n}}\n\n'
+        'resource "unifi_firewall_zone" "iot" {\n'
+        "  network_ids = [unifi_network.iot.id]\n}\n"
+    ).encode()
+    (tmp_path / "main.tf").write_bytes(source)
+
+    plan = plan_references(
+        module=index_effective_module(workdir=tmp_path),
+        targets=reference_targets(
+            managed=[ManagedObject("unifi_firewall_zone.iot", "unifi_firewall_zone", zone, zone)],
+            objects=[],
+            schema=_SCHEMA,
+        ),
+        schema=_SCHEMA,
+        owners=None,
+        data_path=None,
+    )
+
+    assert plan.candidates == ()
+    assert plan.broken == (
+        BrokenEdge("unifi_network.iot", "unifi_firewall_zone.iot", (("firewall_zone_id",),)),
+    )
+    assert [(item.owner, item.reason) for item in plan.findings] == [
+        ("unifi_network.iot", "reference_cycle")
+    ]
+
+
+def test_existing_edges_belong_to_the_block_that_holds_the_reference(tmp_path: Path) -> None:
+    """Catches an edge credited to the wrong block, or a JSON or import reference
+    stopping or polluting the scan."""
+    (tmp_path / "a.tf.json").write_text(json.dumps({"resource": {"unifi_port_profile": {
+        "json": {"native_networkconf_id": "${unifi_network.iot.id}"}}}}))
+    (tmp_path / "main.tf").write_text(
+        'resource "unifi_network" "iot" {\n  name = "IoT"\n}\n\n'
+        'resource "unifi_firewall_zone" "iot" {\n'
+        "  network_ids = [unifi_network.iot.id]\n}\n\n"
+        'import {\n  to = unifi_firewall_zone.iot\n  id = "zone"\n}\n'
+    )
+    module = index_effective_module(workdir=tmp_path)
+    assert module.references[0].expression is None  # the JSON reference comes first
+
+    assert _existing_edges(module) == {("unifi_firewall_zone.iot", "unifi_network.iot")}
+
+
+def test_an_existing_reference_is_never_the_edge_that_breaks() -> None:
+    """Catches breaking a reference the module already holds instead of a new one."""
+    required = {"required": True}
+    computed = {"optional": True, "computed": True}
+    new = {("unifi_x.a", "unifi_x.b"): (("ref",),)}
+
+    broken = _break_cycles(
+        new,
+        _leaves({("unifi_x.a", ("ref",)): required, ("unifi_x.b", ("ref",)): computed}),  # type: ignore[arg-type]
+        fixed=frozenset({("unifi_x.b", "unifi_x.a")}),
+    )
+
+    assert [(item.owner, item.target) for item in broken] == [("unifi_x.a", "unifi_x.b")]
+    # With no new edge in the loop, a cycle the module already has is not ours.
+    assert _break_cycles({}, _leaves({}), fixed=frozenset({("a", "b"), ("b", "a")})) == ()  # type: ignore[arg-type]
 
 
 def test_a_lookup_without_a_data_destination_is_rejected(tmp_path: Path) -> None:

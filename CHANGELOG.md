@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `generate` and `reconcile` keep a required list the provider reads back
   empty. An AP group with no members lost `device_macs = []`, and the plan
   then failed with a missing required argument.
+- `rekey` no longer turns the literal id that broke a reference cycle back
+  into a reference. Re-keying a site whose firewall zone names its network
+  rewrote the network's `firewall_zone_id` to point at the zone, and OpenTofu
+  rejected the module with `Error: Cycle`. The id now stays literal, takes the
+  new value, and the receipt reports it with the reason `reference_cycle`.
 
 ## [0.10.2] - 2026-09-26
 

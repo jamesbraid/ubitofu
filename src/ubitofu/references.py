@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
 from .enumerator import ImportTarget
+from .hcl_index import ByteSpan
 from .hcl_writer import render_data
 from .id_migration import (
     FindingReason,
@@ -36,7 +37,7 @@ from .id_migration import (
 )
 from .import_emitter import assign_slugs
 from .manifest import spec_for_type
-from .module_index import ModuleIndex, reindex_module
+from .module_index import ModuleIndex, _within, reindex_module
 from .outcomes import OutcomeItem
 from .reconcile_model import ControllerObject, ProviderSchema
 from .values import FrozenObject, FrozenValue
@@ -326,7 +327,11 @@ def plan_references(
         edges.setdefault((rewrite.owner, rewrite.reference_target), []).append(
             rewrite.attribute_path
         )
-    broken = _break_cycles({edge: tuple(paths) for edge, paths in edges.items()}, leaf)
+    broken = _break_cycles(
+        {edge: tuple(paths) for edge, paths in edges.items()},
+        leaf,
+        fixed=_existing_edges(module),
+    )
     broken_pairs = {(edge.owner, edge.target) for edge in broken}
 
     def acyclic(owner: str, path: tuple[str | int, ...], old_id: str) -> FindingReason | None:
@@ -400,21 +405,51 @@ def reference_item(finding: IdFinding) -> OutcomeItem:
     )
 
 
+def _existing_edges(module: ModuleIndex) -> frozenset[tuple[str, str]]:
+    """The resource-to-resource references the module already holds.
+
+    A rewrite that adds the reverse of one of these closes a cycle as surely
+    as two new references do. Re-keying a module that generate wrote is the
+    common case: the zone already names its network, and the network's
+    literal zone id was kept literal to break exactly that cycle.
+    """
+    blocks: dict[PurePosixPath, list[tuple[ByteSpan, str]]] = {}
+    for resource in module.resources:
+        if resource.block is not None:
+            blocks.setdefault(resource.source_path, []).append(
+                (resource.block.whole, resource.address)
+            )
+    edges: set[tuple[str, str]] = set()
+    # An import's `to` sits outside every resource block, and a JSON source
+    # has no spans and no native blocks, so neither yields an owner.
+    for reference in module.references:
+        expression = reference.expression
+        if expression is None:
+            continue
+        for span, owner in blocks.get(reference.source_path, ()):
+            if _within(expression, span):
+                edges.add((owner, _target_address(reference.target_address)))
+    return frozenset(edges)
+
+
 def _break_cycles(
     edges: Mapping[tuple[str, str], tuple[tuple[str | int, ...], ...]],
     leaf: _LeafLookup,
+    fixed: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[BrokenEdge, ...]:
     """Remove edges until the reference graph is acyclic, weakest claim first.
 
     An edge's claim on the relationship is weakest when the manifest calls its
     attribute a backlink, then when the provider marks it optional and
     computed, then optional, then required. Ties fall to the address order so
-    the same module always breaks the same edge.
+    the same module always breaks the same edge. *fixed* edges are references
+    the module already holds: they close cycles but are never broken.
     """
     remaining = dict(edges)
     broken: list[BrokenEdge] = []
     while True:
-        cyclic = [edge for edge in sorted(remaining) if _reaches(remaining, edge[1], edge[0])]
+        graph = {**dict.fromkeys(fixed), **remaining}
+        cyclic = [edge for edge in sorted(remaining) if _reaches(graph, edge[1], edge[0])]
         if not cyclic:
             return tuple(broken)
         owner, target = min(cyclic, key=lambda edge: (_claim(edge, remaining[edge], leaf), edge))
