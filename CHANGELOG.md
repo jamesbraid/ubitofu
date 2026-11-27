@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.ubitofu/` recreates the directory with mode 755 on checkout. The error
   now names the path, the mode, the owner it expects and the command that
   fixes it.
+- The unexpected internal error no longer says to rerun with debug logging.
+  ubitofu has no such mode.
 
 ## [0.10.2] - 2026-09-26
 

@@ -219,4 +219,4 @@ def render_safe_error(error: BaseException) -> str:
             f"controller {_token(error.endpoint_id, 'endpoint')} failed "
             f"({status}): {_reason(error.reason)}"
         )
-    return "unexpected internal error; rerun with local debug logging and report the command"
+    return "unexpected internal error; report it with the command that failed"

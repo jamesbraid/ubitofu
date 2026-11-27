@@ -199,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except Exception:  # noqa: BLE001
         print(
-            "ubitofu: unexpected internal error; rerun with local debug logging",
+            "ubitofu: unexpected internal error; report it with the command that failed",
             file=sys.stderr,
         )
         return 1

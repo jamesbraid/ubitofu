@@ -240,7 +240,7 @@ def test_runtime_session_leaves_malformed_child_bytes_untouched(tmp_path):
 
     assert (
         str(exc_info.value)
-        == "unexpected internal error; rerun with local debug logging and report the command"
+        == "unexpected internal error; report it with the command that failed"
     )
     assert {path.name: path.read_bytes() for path in run_root.iterdir()} == expected
 

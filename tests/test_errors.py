@@ -180,3 +180,10 @@ def test_unsafe_control_path_names_the_path_the_expectation_and_the_fix(error, r
     """Catches an unsafe .ubitofu rendering as an unexplained internal error."""
     assert render_safe_error(error) == rendered
     assert str(error) == rendered
+
+
+def test_untyped_failure_promises_no_debug_switch():
+    """Catches the message pointing at a debug mode ubitofu does not have."""
+    assert render_safe_error(RuntimeError("raw")) == (
+        "unexpected internal error; report it with the command that failed"
+    )

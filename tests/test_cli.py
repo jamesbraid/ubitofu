@@ -302,8 +302,7 @@ def test_operational_error_maps_to_one_without_leaking_details(monkeypatch, tmp_
     )
     assert cli.main(["reconcile", "--config", str(_config(tmp_path))]) == 1
     error = capsys.readouterr().err
-    assert "unexpected internal error" in error
-    assert "secret controller detail" not in error
+    assert error == "ubitofu: unexpected internal error; report it with the command that failed\n"
 
 
 @pytest.mark.parametrize(
