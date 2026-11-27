@@ -12,6 +12,7 @@ from .support import (
     _external_device_host,
     _release,
     _report_keep,
+    _split_environment,
     _split_tmpfs,
     check_inform_url,
     inform_url,
@@ -180,6 +181,16 @@ def test_the_uos_contract_carries_the_uos6_systemd_needs():
     kwargs, _ = _split_tmpfs(dict(UOS_RUN_KWARGS))
     assert "SETPCAP" in kwargs["cap_add"]
     assert kwargs["security_opt"] == ["apparmor=unconfined"]
+
+
+def test_the_uos_contract_names_its_runtime_through_the_environment():
+    # Without container=, systemd's shutdown leaves / read-only across a
+    # restart; and the environment must leave the run kwargs, or
+    # DockerContainer receives it twice.
+    kwargs, _ = _split_tmpfs(dict(UOS_RUN_KWARGS))
+    kwargs, environment = _split_environment(kwargs)
+    assert "environment" not in kwargs
+    assert environment == {"container": "docker"}
 
 
 def test_the_uos_contract_mounts_survive_the_split():

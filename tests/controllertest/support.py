@@ -210,6 +210,12 @@ UOS_RUN_KWARGS: dict = {
     # exits 255 before logging anything. SETPCAP lets its executor drop to
     # service users. Both are no-ops on UOS 5 and on hosts without AppArmor.
     "security_opt": ["apparmor=unconfined"],
+    # Docker sets no `container=`, so systemd sees bare metal and its final
+    # shutdown remounts / read-only. Unconfined AppArmor lets that remount
+    # through, the overlay keeps it across a restart, and the next boot dies
+    # with EROFS. Naming the runtime stops the remount on every UOS image,
+    # including those built before unifi-containers baked it in.
+    "environment": {"container": "docker"},
     "tmpfs": {
         "/run": "exec", "/run/lock": "", "/tmp": "exec",
         "/var/lib/journal": "", "/var/opt/unifi/tmp": "size=64m",
@@ -308,6 +314,16 @@ def _split_tmpfs(run_kwargs: dict) -> tuple[dict, dict]:
     return kwargs, dict(kwargs.pop("tmpfs", {}) or {})
 
 
+def _split_environment(run_kwargs: dict) -> tuple[dict, dict]:
+    """Separate the environment from the rest of a flavor's run kwargs.
+
+    Same trap as tmpfs: DockerContainer owns self.env and start() passes it as
+    create(environment=...), so an `environment` run kwarg would arrive twice.
+    """
+    kwargs = dict(run_kwargs)
+    return kwargs, dict(kwargs.pop("environment", {}) or {})
+
+
 def _external_device_host(flavor: Flavor) -> tuple[str, str]:
     """URL mode's (network, inform URL), or ("", "") when it cannot host devices.
 
@@ -388,7 +404,10 @@ def boot_flavor(flavor: Flavor, run_kwargs: dict | None = None) -> Iterator[Runn
 
     image = os.environ.get(flavor.image_env, flavor.image)
     kwargs, tmpfs = _split_tmpfs(run_kwargs or {})
+    kwargs, environment = _split_environment(kwargs)
     container = DockerContainer(image, **kwargs)
+    for name, value in environment.items():
+        container = container.with_env(name, value)
     for path, options in tmpfs.items():
         # The option string is stored verbatim, so "exec" and "size=64m"
         # both survive despite the parameter being named for sizes.
