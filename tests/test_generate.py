@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import stat
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -20,6 +22,7 @@ from ubitofu.generate import (
     capture_generate_source_identities,
     collect_generate_snapshot,
     commit_generate,
+    generate_input_digests,
     generate_outcome,
     parse_generated_resources,
     prepare_generate,
@@ -27,8 +30,19 @@ from ubitofu.generate import (
     validate_generate_preview,
 )
 from ubitofu.module_index import IndexedImport, ModuleIndex, index_effective_module
-from ubitofu.outcomes import OutcomeItem
-from ubitofu.reconcile_model import ControllerSnapshot, FileIdentity, ProviderSchema
+from ubitofu.outcomes import (
+    OutcomeItem,
+    decode_receipt,
+    digest_provider_schema,
+    opaque_reference,
+    render_json,
+)
+from ubitofu.reconcile_model import (
+    ControllerObject,
+    ControllerSnapshot,
+    FileIdentity,
+    ProviderSchema,
+)
 from ubitofu.runtime import runtime_session
 from ubitofu.values import FrozenObject, freeze_value
 
@@ -1034,6 +1048,122 @@ def test_stale_source_blocks_before_transaction_preparation(tmp_path: Path) -> N
     assert not (tmp_path / ".ubitofu" / "transactions").exists()
 
 
+_ZONE = ControllerObject(
+    "v2/api/site/{site}/firewall/zone",
+    ("unifi_firewall_zone",),
+    "a10000000000000000000003",
+    "External",
+    "default",
+)
+
+
+def _reference_snapshot(
+    tmp_path: Path,
+    *,
+    objects: tuple[ControllerObject, ...] = (_ZONE,),
+    data_sources: tuple[tuple[str, FrozenObject], ...] | None = None,
+) -> GenerateSnapshot:
+    (tmp_path / "main.tf").write_bytes(b'terraform { required_version = ">= 1.8" }\n')
+    module = index_effective_module(workdir=tmp_path)
+    block = _frozen_object({"block": {"attributes": {}}})
+    return GenerateSnapshot(
+        ControllerSnapshot((), (), "a" * 64),
+        ProviderSchema(
+            (("unifi_network", block),),
+            (("unifi_firewall_zone", block),) if data_sources is None else data_sources,
+        ),
+        module,
+        (),
+        (),
+        (),
+        CoverageReport(),
+        capture_generate_source_identities(workdir=tmp_path, module=module),
+        (),
+        objects=objects,
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"objects": (replace(_ZONE, name="Outside"),)},
+        {"objects": ()},
+        {
+            "data_sources": (
+                (
+                    "unifi_firewall_zone",
+                    _frozen_object({"block": {"attributes": {"name": {"type": "string"}}}}),
+                ),
+            )
+        },
+        {"data_sources": ()},
+    ],
+)
+def test_stale_reference_inputs_block_before_transaction_preparation(
+    tmp_path: Path, change: dict[str, object]
+) -> None:
+    """Catches a write from candidates rendered against other ids or lookups."""
+    preview = render_generate(_reference_snapshot(tmp_path))
+    assert validate_generate_preview(workdir=tmp_path, preview=preview) == preview
+    stale = replace(preview, snapshot=_reference_snapshot(tmp_path, **change))  # type: ignore[arg-type]
+
+    checked = validate_generate_preview(workdir=tmp_path, preview=stale)
+
+    assert checked.blocked is True
+    assert checked.candidates == ()
+    assert checked.findings[-1].address == opaque_reference("generate-blocker:stale-input")
+    assert checked.snapshot is stale.snapshot
+    # The blocked receipt names what the carried snapshot holds, not the pins.
+    blocked = decode_receipt(render_json(generate_outcome(checked))).outcome
+    assert blocked.input_digests == generate_input_digests(stale.snapshot)
+    assert blocked.input_digests != preview.input_digests
+    with runtime_session(tmp_path) as session:
+        with pytest.raises(UbitofuError):
+            commit_generate(session=session, preview=stale)
+    assert not (tmp_path / "COVERAGE.md").exists()
+
+
+def test_generate_receipt_pins_what_references_resolved_against(tmp_path: Path) -> None:
+    """Catches a receipt that cannot tell a changed enumeration or lookup schema apart."""
+    other = replace(_ZONE, object_id="a10000000000000000000002", name="Internal")
+    block = _frozen_object({"block": {"attributes": {}}})
+
+    def digests(**change: object) -> dict[str, str]:
+        outcome = generate_outcome(render_generate(_reference_snapshot(tmp_path, **change)))  # type: ignore[arg-type]
+        assert decode_receipt(render_json(outcome)).outcome == outcome
+        return dict(outcome.input_digests)
+
+    base = digests()
+    assert set(base) == {"active_source", "controller", "controller_objects", "provider_schema"}
+    # Same encoding as the reconcile receipt, so one object set has one digest.
+    assert base["controller_objects"] == (
+        "a7a5619c84e2c2bb1f33f099ac945225766e57ddfd70eb97828b515f70d20ebd"
+    )
+    assert base["provider_schema"] == digest_provider_schema(
+        (("unifi_network", block),), (("unifi_firewall_zone", block),)
+    )
+    two = digests(objects=(_ZONE, other))
+    assert digests(objects=(other, _ZONE)) == two
+    assert two["controller_objects"] != base["controller_objects"]
+    assert two["provider_schema"] == base["provider_schema"]
+    lookup = digests(data_sources=())
+    assert lookup["provider_schema"] != base["provider_schema"]
+    assert lookup["controller_objects"] == base["controller_objects"]
+
+
+def test_generate_receipt_without_controller_objects_is_rejected(tmp_path: Path) -> None:
+    """Catches a receipt from before references pinned their inputs passing as current."""
+    document = json.loads(
+        render_json(generate_outcome(render_generate(_reference_snapshot(tmp_path))))
+    )
+    document["outcome"]["input_digests"] = [
+        item for item in document["outcome"]["input_digests"] if item[0] != "controller_objects"
+    ]
+
+    with pytest.raises(UbitofuError):
+        decode_receipt(json.dumps(document).encode())
+
+
 def test_commit_generate_uses_one_transaction_and_rolls_back_injected_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1088,6 +1218,7 @@ def test_commit_generate_uses_one_transaction_and_rolls_back_injected_failure(
             ),
         ),
         preview.findings,
+        preview.input_digests,
     )
     monkeypatch.setattr(transaction, "_apply_entry", fail_second)
 

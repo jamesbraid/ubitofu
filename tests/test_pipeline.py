@@ -69,7 +69,8 @@ def _outcome(*, command: str = "reconcile", blocked: bool = False) -> CommandOut
         (
             ("active_source", "a" * 64),
             ("controller", "b" * 64),
-            ("provider_schema", "c" * 64),
+            ("controller_objects", "c" * 64),
+            ("provider_schema", "d" * 64),
         ),
         freeze_value(
             {
@@ -374,7 +375,8 @@ def test_blocked_generate_returns_the_exact_preview_without_commit(monkeypatch, 
         (
             ("active_source", "a" * 64),
             ("controller", "b" * 64),
-            ("provider_schema", "c" * 64),
+            ("controller_objects", "c" * 64),
+            ("provider_schema", "d" * 64),
         ),
         freeze_value({"changed_paths": [], "candidate_digests": []}),
     )

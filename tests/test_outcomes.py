@@ -15,9 +15,9 @@ import pytest
 from ubitofu.errors import UbitofuError
 from ubitofu.values import freeze_value
 
-# Reconciliation names every input a preview consumed, including what
-# appended references resolved against.
-_RECONCILE_DIGESTS = (
+# Generation and reconciliation name every input a preview consumed,
+# including what references resolved against.
+_PREVIEW_DIGESTS = (
     ("active_source", "a" * 64),
     ("controller", "b" * 64),
     ("controller_objects", "c" * 64),
@@ -35,7 +35,7 @@ def _outcome(*, blocked: bool = False, items=(), digests=None, payload=None):
         summary="reconciliation complete",
         items=tuple(items),
         input_digests=(
-            _RECONCILE_DIGESTS
+            _PREVIEW_DIGESTS
             if digests is None
             else tuple(digests)
         ),
@@ -68,7 +68,7 @@ def test_receipt_is_canonical_deterministic_and_has_one_newline() -> None:
         items=tuple(reversed(first.items)),
     )
     reversed_digests = _outcome(
-        digests=tuple(reversed(_RECONCILE_DIGESTS)),
+        digests=tuple(reversed(_PREVIEW_DIGESTS)),
     )
 
     rendered = render_json(first)
@@ -117,11 +117,7 @@ def test_accepted_exclusion_is_a_closed_nonblocking_outcome_item(command: str) -
             ),
         ),
         input_digests=(
-            (
-                ("active_source", "a" * 64),
-                ("controller", "b" * 64),
-                ("provider_schema", "c" * 64),
-            )
+            _PREVIEW_DIGESTS
             if command == "generate"
             else (("controller", "b" * 64), ("provider_schema", "c" * 64))
         ),
@@ -252,12 +248,12 @@ def test_command_profiles_accept_only_their_declared_schema() -> None:
     profiles = {
         "generate": (
             "generation preview complete",
-            (("active_source", "a" * 64), ("controller", "b" * 64), ("provider_schema", "c" * 64)),
+            _PREVIEW_DIGESTS,
             _preview_payload(),
         ),
         "reconcile": (
             "reconciliation complete",
-            _RECONCILE_DIGESTS,
+            _PREVIEW_DIGESTS,
             _preview_payload(),
         ),
         "check": (
@@ -320,7 +316,7 @@ def test_preview_and_health_payloads_are_canonical_unique_and_closed() -> None:
         False,
         "reconciliation complete",
         (),
-        _RECONCILE_DIGESTS,
+        _PREVIEW_DIGESTS,
         freeze_value(
             {
                 "changed_paths": ["z.tf", "a.tf"],
@@ -341,7 +337,7 @@ def test_preview_and_health_payloads_are_canonical_unique_and_closed() -> None:
             False,
             "reconciliation complete",
             (),
-            _RECONCILE_DIGESTS,
+            _PREVIEW_DIGESTS,
             freeze_value({"changed_paths": ["a.tf", "a.tf"], "candidate_digests": []}),
         )
 
@@ -396,11 +392,7 @@ def test_preview_and_health_payloads_are_canonical_unique_and_closed() -> None:
 def test_only_generate_preview_can_include_exact_coverage_markdown() -> None:
     from ubitofu.outcomes import CommandOutcome
 
-    digests = (
-        ("active_source", "a" * 64),
-        ("controller", "b" * 64),
-        ("provider_schema", "c" * 64),
-    )
+    digests = _PREVIEW_DIGESTS
     payload = freeze_value(
         {
             "changed_paths": ["COVERAGE.md", "generated.tf"],
@@ -423,7 +415,7 @@ def test_only_generate_preview_can_include_exact_coverage_markdown() -> None:
             False,
             "reconciliation complete",
             (),
-            _RECONCILE_DIGESTS,
+            _PREVIEW_DIGESTS,
             payload,
         )
     for markdown in ("README.md", "nested/COVERAGE.md"):
@@ -450,16 +442,12 @@ def test_only_generate_preview_can_include_exact_coverage_markdown() -> None:
         (
             "generate",
             "generation preview complete",
-            (
-                ("active_source", "a" * 64),
-                ("controller", "b" * 64),
-                ("provider_schema", "c" * 64),
-            ),
+            _PREVIEW_DIGESTS,
         ),
         (
             "reconcile",
             "reconciliation complete",
-            _RECONCILE_DIGESTS,
+            _PREVIEW_DIGESTS,
         ),
     ],
 )

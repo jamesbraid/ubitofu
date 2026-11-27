@@ -39,6 +39,7 @@ from .outcomes import (
     OutcomeItem,
     OutcomeSubject,
     digest_active_source,
+    digest_controller_objects,
     digest_controller_observations,
     digest_provider_schema,
     opaque_reference,
@@ -226,6 +227,9 @@ class GeneratePreview:
     changed_paths: tuple[PurePosixPath, ...]
     candidate_digests: tuple[tuple[PurePosixPath, str | None], ...]
     findings: tuple[OutcomeItem, ...]
+    # Pinned when the candidates are rendered, so validation can tell they
+    # still came from the snapshot the preview carries.
+    input_digests: tuple[tuple[str, str], ...]
 
     @property
     def blocked(self) -> bool:
@@ -361,6 +365,7 @@ def render_generate(snapshot: GenerateSnapshot) -> GeneratePreview:
                 "generation_preview", "info", None, "generation preview is ready"
             ),
         ),
+        generate_input_digests(snapshot),
     )
 
 
@@ -470,20 +475,20 @@ def _blocked_preview(snapshot: GenerateSnapshot, reason: str) -> GeneratePreview
     findings = snapshot.coverage
     if item not in findings:
         findings += (item,)
-    return GeneratePreview(snapshot, (), (), (), findings)
+    return GeneratePreview(snapshot, (), (), (), findings, generate_input_digests(snapshot))
 
 
-def generate_outcome(preview: GeneratePreview) -> CommandOutcome:
-    """Build the bounded public outcome from one immutable generation preview."""
+def generate_input_digests(snapshot: GenerateSnapshot) -> tuple[tuple[str, str], ...]:
+    """Digest every input a generation preview consumed, in receipt order."""
     active_sources = tuple(
         (source.relative_path, source.source)
-        for source in preview.snapshot.module.sources
+        for source in snapshot.module.sources
         if source.active
     )
     safe_controller: list[tuple[str, FrozenValue]] = []
-    schema_by_type = dict(preview.snapshot.schema.resources)
-    imports = {item.address: item.import_id for item in preview.snapshot.imports}
-    for resource in preview.snapshot.resources:
+    schema_by_type = dict(snapshot.schema.resources)
+    imports = {item.address: item.import_id for item in snapshot.imports}
+    for resource in snapshot.resources:
         schema = schema_by_type.get(resource.resource_type)
         if schema is None:
             continue
@@ -501,17 +506,26 @@ def generate_outcome(preview: GeneratePreview) -> CommandOutcome:
                 ),
             )
         )
+    return (
+        ("active_source", digest_active_source(active_sources)),
+        ("controller", digest_controller_observations(safe_controller)),
+        ("controller_objects", digest_controller_objects(snapshot.objects)),
+        (
+            "provider_schema",
+            digest_provider_schema(snapshot.schema.resources, snapshot.schema.data_sources),
+        ),
+    )
+
+
+def generate_outcome(preview: GeneratePreview) -> CommandOutcome:
+    """Build the bounded public outcome from one immutable generation preview."""
     return CommandOutcome(
         command="generate",
         changed=bool(preview.changed_paths),
         blocked=preview.blocked,
         summary="generation preview complete",
         items=preview.findings,
-        input_digests=(
-            ("active_source", digest_active_source(active_sources)),
-            ("controller", digest_controller_observations(safe_controller)),
-            ("provider_schema", digest_provider_schema(preview.snapshot.schema.resources)),
-        ),
+        input_digests=preview.input_digests,
         payload=freeze_value(
             {
                 "changed_paths": [path.as_posix() for path in preview.changed_paths],
@@ -530,6 +544,8 @@ def validate_generate_preview(
     """Recheck captured sources and the exact candidate overlay before preparation."""
     if preview.blocked:
         return preview
+    if generate_input_digests(preview.snapshot) != preview.input_digests:
+        return _blocked_preview(preview.snapshot, "stale-input")
     try:
         worktree_uid = workdir.resolve(strict=True).stat().st_uid
         for expected in preview.snapshot.source_identities:

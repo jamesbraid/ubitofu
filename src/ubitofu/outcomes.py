@@ -192,7 +192,7 @@ COMMAND_PROFILES: Mapping[str, _CommandProfile] = MappingProxyType(
                 }
             )
             | _REFERENCE_REASONS,
-            frozenset({"active_source", "controller", "provider_schema"}),
+            frozenset({"active_source", "controller", "controller_objects", "provider_schema"}),
             "preview",
         ),
         "reconcile": _profile(
