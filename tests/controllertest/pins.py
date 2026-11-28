@@ -28,18 +28,18 @@ NETWORK_VERSION = "10.6.109"
 UOS_VERSION = "5.1.42"
 # The build behind each version pin, for the error message when a stale local
 # image is what actually booted.
-NETWORK_BUILD = "10.6.109-1"  # rev 7878238
-UOS_BUILD = "5.1.42-3"  # rev 7878238, bundles Network 10.6.109
+NETWORK_BUILD = "10.6.109-2"  # rev e016b11
+UOS_BUILD = "5.1.42-4"  # rev e016b11, bundles Network 10.6.109
 # unifi-emu, which releases the herder binary and the synthetic device image
 # from one tag. The binary carries its matching image reference compiled in,
 # so pinning the version pins both halves and neither can float. No digest:
 # a unifi-emu release tag is immutable, never rebuilt in place.
 EMU_VERSION = "0.6.0"
 
-SEEDED_DIGEST = "sha256:4f4d6eba226794fbfe6a65b1ff1a5aff403f5227f52066aaf4cca2e1ba2c7520"
-SIM_DIGEST = "sha256:31abfadd70d3e3b5911fcfdf574a3782096b5ec942ba1bae7c1385e2d4376cfe"
-UOS_DIGEST = "sha256:7ed891df6f5d0f7cdef7a3ba22d9e30f08fa02bb98c0cd0da4fd74579c85bfcb"
-UOS_SEEDED_DIGEST = "sha256:ca9b9868cb98ef471443dc5c612236683c834d6e69ab4b60414b1804971500d6"
+SEEDED_DIGEST = "sha256:8c28580d7dc0b1988e1b224a3496adfccdf8f06f44b795082b4271d6c766d349"
+SIM_DIGEST = "sha256:d80a24228de03f9d301dfbb845ebec9d641cff7b9a52645b2c6abd4540cd50a6"
+UOS_DIGEST = "sha256:7c6ea0afce85e9bc022cc8995c41d3559c3c1ed084a5c73abe1287cd9a6130b5"
+UOS_SEEDED_DIGEST = "sha256:3bbda8d2401804a76655aa32f3f970e08eec3b16d8ca0adce84391b7f8e1cf3b"
 
 SEEDED_IMAGE = f"ghcr.io/jamesbraid/unifi-network:{NETWORK_VERSION}-seeded@{SEEDED_DIGEST}"
 SIM_IMAGE = f"ghcr.io/jamesbraid/unifi-network:{NETWORK_VERSION}-sim@{SIM_DIGEST}"
@@ -58,7 +58,7 @@ UOS_SEEDED_IMAGE = (
 # unifi-containers publishes for a release candidate; like every other tag
 # here they are pinned by digest.
 UOS6_VERSION = "6.0.21"
-UOS6_BUILD = "6.0.21-2"  # rev 3c515e8
+UOS6_BUILD = "6.0.21-3"  # rev e016b11
 # The Network app each UOS 6 image runs. -rc-seeded boots straight onto
 # Network 11; -rc-upgrade boots onto the 10.6 release with 11 staged beside
 # it, because Network 11 re-keys object ids only when it migrates an existing
@@ -66,8 +66,8 @@ UOS6_BUILD = "6.0.21-2"  # rev 3c515e8
 UOS6_NETWORK_VERSION = "11.0.104"
 UOS6_UPGRADE_FROM_VERSION = "10.6.109"
 
-UOS6_SEEDED_DIGEST = "sha256:67c45ed8023c286c62670d6e03b32785ca045a8218c532bdcc9f8bd2c0d2dc0c"
-UOS6_UPGRADE_DIGEST = "sha256:0a857fb2e9216e0d79c19a7dda4251c6e0ab49a5a9fa7a5930ac35969495c823"
+UOS6_SEEDED_DIGEST = "sha256:34ba50f3516b229c84900a707e59eac6df4415f893317b78eeddf18383e51170"
+UOS6_UPGRADE_DIGEST = "sha256:f7fd9301b2988ef19d7d7569d2c4b69c6a9605e9274282c0ef3af59306c0f135"
 
 UOS6_SEEDED_IMAGE = (
     f"ghcr.io/jamesbraid/unifi-os-server:{UOS6_VERSION}-rc-seeded@{UOS6_SEEDED_DIGEST}"
