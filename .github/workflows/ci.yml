@@ -179,9 +179,9 @@ jobs:
     # tests/controllertest/pins.py; test_pins.py enforces that.
     services:
       seeded:
-        image: ghcr.io/jamesbraid/unifi-network:10.6.109-seeded@sha256:4f4d6eba226794fbfe6a65b1ff1a5aff403f5227f52066aaf4cca2e1ba2c7520
+        image: ghcr.io/jamesbraid/unifi-network:10.6.109-seeded@sha256:8c28580d7dc0b1988e1b224a3496adfccdf8f06f44b795082b4271d6c766d349
       sim:
-        image: ghcr.io/jamesbraid/unifi-network:10.6.109-sim@sha256:31abfadd70d3e3b5911fcfdf574a3782096b5ec942ba1bae7c1385e2d4376cfe
+        image: ghcr.io/jamesbraid/unifi-network:10.6.109-sim@sha256:d80a24228de03f9d301dfbb845ebec9d641cff7b9a52645b2c6abd4540cd50a6
     steps:
       - uses: actions/checkout@v4
       - name: Install OpenTofu
