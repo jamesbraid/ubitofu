@@ -7,5 +7,24 @@
     "pep621",
     "github-actions",
     "custom.regex"
+  ],
+  "packageRules": [
+    {
+      "description": "Workflow Python versions are the supported range's bounds, which follow requires-python, not the newest CPython.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepNames": [
+        "python"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The tested OpenTofu line is 1.12.x.",
+      "matchDepNames": [
+        "opentofu"
+      ],
+      "allowedVersions": "<1.13"
+    }
   ]
 }
