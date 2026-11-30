@@ -32,6 +32,7 @@ from .enumerator import ImportTarget, derive_identity
 from .import_emitter import assign_slugs
 from .manifest import MANIFEST, ResourceSpec, spec_for_type
 from .reconcile_model import (
+    ActionVector,
     ControllerProjection,
     ControllerRecord,
     ControllerSnapshot,
@@ -69,6 +70,7 @@ def project_controller_snapshot(
     candidates = _candidate_values(plan)
     plan_time_live = dict(plan.plan_time_live)
     identity_values = _identity_values(plan)
+    new_creates = _new_creates(plan)
     matches: dict[tuple[str, str], list[tuple[OpenTofuAddress, FrozenObject]]] = {}
     projection_blockers: set[ReasonCode] = set()
     projected_by_address: dict[OpenTofuAddress, ProjectedControllerResource] = {}
@@ -102,6 +104,15 @@ def project_controller_snapshot(
                 _blocked_projection(
                     address, ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION
                 ),
+            )
+            continue
+        if identity is None and address in new_creates:
+            # The controller assigns the id on create. Neither run has seen
+            # this address, so there is no object to compare: it is a pending
+            # create, and no controller record can be matched to it.
+            _add_projected(
+                projected_by_address,
+                ProjectedControllerResource(address, None, (), False, None, ()),
             )
             continue
         if identity is None:
@@ -394,6 +405,17 @@ def _identity_values(plan: PlanDocument) -> dict[OpenTofuAddress, FrozenObject]:
         (address, value) for address, value in plan.plan_time_live if value is not None
     )
     return identities
+
+
+def _new_creates(plan: PlanDocument) -> frozenset[OpenTofuAddress]:
+    """Addresses the plan creates that neither the previous run nor the refresh held."""
+    held = {address for address, _ in plan.previous_run_state.resources}
+    held.update(address for address, value in plan.plan_time_live if value is not None)
+    return frozenset(
+        change.address
+        for change in plan.changes
+        if change.action is ActionVector.CREATE and change.address not in held
+    )
 
 
 def _provider_identity(spec: ResourceSpec, values: FrozenObject) -> str | None:

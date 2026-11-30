@@ -184,3 +184,34 @@ def test_recreated_object_reports_id_change_and_edits_nothing(seeded_controller,
     assert outcome["blocked"] is True
     assert code != 0
     assert {path.name: path.read_bytes() for path in sbx.workdir.glob("*.tf")} == before
+
+
+_ADDED = "unifi_firewall_group.added"
+_ADDED_HCL = (
+    'resource "unifi_firewall_group" "added" {\n'
+    '  name    = "lab-added"\n'
+    '  type    = "address-group"\n'
+    '  members = ["10.0.0.20"]\n'
+    "}\n"
+)
+
+
+def test_object_added_in_code_is_a_pending_create(seeded_controller, seeder,
+                                                  make_sandbox, capsys):
+    site = seeder.add_site("code-create")
+    sbx = make_sandbox(seeded_controller, site)
+    _applied_group(seeder, sbx, site)
+    # The controller assigns the id on create, so until the apply this group
+    # has none for reconcile to look up.
+    main = sbx.workdir / "main.tf"
+    main.write_text(main.read_text() + _ADDED_HCL)
+
+    code, outcome, items = _reconcile_items(sbx, capsys, _ADDED)
+
+    assert [i["reason_code"] for i in items] == ["pending_create"], outcome
+    blocking = [(i["address"], i["reason_code"]) for i in outcome["items"]
+                if i["severity"] == "blocking"]
+    assert outcome["blocked"] is False, blocking
+    assert code == 0, blocking
+    assert main.read_text() == _group_hcl("lab-hosts") + _ADDED_HCL
+    assert _planned_changes(sbx) == {_ADDED: ["create"]}

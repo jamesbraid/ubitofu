@@ -954,6 +954,39 @@ def test_candidate_with_missing_identity_is_blocked_at_its_known_address():
     )
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [spec for spec in MANIFEST if spec.id_rule == "_id"],
+    ids=lambda spec: spec.resource_type,
+)
+def test_planned_create_of_a_new_address_is_absent_not_incomparable(spec):
+    # The controller assigns the id on create, so a resource first declared in
+    # code has none to match until the apply. Neither run has seen it, so it
+    # is a pending create, not an object whose observation is missing.
+    address = parse_opentofu_address(f"{spec.resource_type}.added_in_code")
+    values = _object({"name": "added-in-code"})
+    plan = PlanDocument(
+        (1, 0),
+        StateDocument(()),
+        StateDocument(()),
+        (ResourceChange(address, ActionVector.CREATE, None, values, _object({"id": True})),),
+        (),
+    )
+
+    projection = project_controller_snapshot(
+        plan=plan,
+        controller=ControllerSnapshot((), (spec.resource_type,), "controller"),
+        schema=ProviderSchema(()),
+    )
+
+    assert projection.blocking_reasons == ()
+    [projected] = projection.resources
+    assert projected.address == address
+    assert projected.present is False
+    assert projected.import_id is None
+    assert projected.blocking_reasons == ()
+
+
 def test_candidate_identity_error_is_blocked_at_its_known_address(monkeypatch):
     spec = MANIFEST[0]
     plan, controller, schema = _fixture(spec)

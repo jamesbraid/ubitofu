@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `reconcile` accepts a resource added in code but not yet applied. The
+  controller assigns most ids on create, so such a resource has none until
+  the apply. `reconcile` reported it as incomparable and exited 3, which
+  blocked every module that adds a network, DNS record, policy or other
+  object keyed by its id. It is now a pending create and leaves the code
+  alone.
+
 ## [0.11.0] - 2026-11-30
 
 ### Breaking Changes
