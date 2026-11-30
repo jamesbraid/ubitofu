@@ -112,7 +112,7 @@ def project_controller_snapshot(
             # create, and no controller record can be matched to it.
             _add_projected(
                 projected_by_address,
-                ProjectedControllerResource(address, None, (), False, None, ()),
+                ProjectedControllerResource(address, None, (), present=False),
             )
             continue
         if identity is None:

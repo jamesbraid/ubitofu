@@ -12,6 +12,7 @@ from ubitofu.reconcile_model import (
     ControllerRecord,
     ControllerSnapshot,
     PlanDocument,
+    ProjectedControllerResource,
     ProviderSchema,
     ReasonCode,
     ResourceChange,
@@ -963,14 +964,26 @@ def test_planned_create_of_a_new_address_is_absent_not_incomparable(spec):
     # The controller assigns the id on create, so a resource first declared in
     # code has none to match until the apply. Neither run has seen it, so it
     # is a pending create, not an object whose observation is missing.
-    address = parse_opentofu_address(f"{spec.resource_type}.added_in_code")
-    values = _object({"name": "added-in-code"})
+    # Two of them, so the first cannot end the walk over the plan. The refresh
+    # read records each as found nothing, the way OpenTofu writes a create.
+    addresses = [
+        parse_opentofu_address(f"{spec.resource_type}.added_in_code_{n}") for n in (1, 2)
+    ]
     plan = PlanDocument(
         (1, 0),
         StateDocument(()),
         StateDocument(()),
-        (ResourceChange(address, ActionVector.CREATE, None, values, _object({"id": True})),),
-        (),
+        tuple(
+            ResourceChange(
+                address,
+                ActionVector.CREATE,
+                None,
+                _object({"name": address.name}),
+                _object({"id": True}),
+            )
+            for address in addresses
+        ),
+        tuple((address, None) for address in addresses),
     )
 
     projection = project_controller_snapshot(
@@ -980,11 +993,61 @@ def test_planned_create_of_a_new_address_is_absent_not_incomparable(spec):
     )
 
     assert projection.blocking_reasons == ()
+    assert projection.resources == tuple(
+        ProjectedControllerResource(address, None, (), False, None, ())
+        for address in addresses
+    )
+
+
+@pytest.mark.parametrize("action", [ActionVector.UPDATE, ActionVector.NOOP])
+def test_unseen_address_the_plan_does_not_create_still_needs_an_identity(action):
+    # Only a create explains a missing id. Any other change to an address
+    # neither run holds has lost the object it points at.
+    address = parse_opentofu_address("unifi_network.unseen")
+    values = _object({"name": "unseen"})
+    plan = PlanDocument(
+        (1, 0),
+        StateDocument(()),
+        StateDocument(()),
+        (ResourceChange(address, action, values, values, _object({})),),
+        ((address, None),),
+    )
+
+    projection = project_controller_snapshot(
+        plan=plan,
+        controller=ControllerSnapshot((), ("unifi_network",), "controller"),
+        schema=ProviderSchema(()),
+    )
+
     [projected] = projection.resources
-    assert projected.address == address
-    assert projected.present is False
-    assert projected.import_id is None
-    assert projected.blocking_reasons == ()
+    assert projected.blocking_reasons == (
+        ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,
+    )
+
+
+def test_create_of_an_address_the_refresh_still_reads_is_not_a_new_create():
+    # A refresh read with no id says the object exists but cannot be matched.
+    # The plan creating the address again does not make it new.
+    address = parse_opentofu_address("unifi_network.read_without_id")
+    values = _object({"name": "read-without-id"})
+    plan = PlanDocument(
+        (1, 0),
+        StateDocument(()),
+        StateDocument(()),
+        (ResourceChange(address, ActionVector.CREATE, None, values, _object({"id": True})),),
+        ((address, values),),
+    )
+
+    projection = project_controller_snapshot(
+        plan=plan,
+        controller=ControllerSnapshot((), ("unifi_network",), "controller"),
+        schema=ProviderSchema(()),
+    )
+
+    [projected] = projection.resources
+    assert projected.blocking_reasons == (
+        ReasonCode.INCOMPARABLE_CONTROLLER_OBSERVATION,
+    )
 
 
 def test_candidate_identity_error_is_blocked_at_its_known_address(monkeypatch):
