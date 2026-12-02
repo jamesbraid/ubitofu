@@ -93,10 +93,10 @@ READYZ_PATH = "/readyz"
 # the CI step both resolve.
 PROVIDER_SOURCE = "registry.terraform.io/jamesbraid/unifi"
 # 0.116.0 is the first release that supports Network 11: it imports a UUID
-# handle, re-homes a re-keyed object, and refuses a stale id with an error. A
-# tag is not enough to move this pin; `tofu init` installs only what the
-# registry lists.
-PROVIDER_VERSION = "0.116.0"
+# handle, re-homes a re-keyed object, and refuses a stale id with an error.
+# 0.116.1 also accepts a value the controller fills on update. A tag is not
+# enough to move this pin; `tofu init` installs only what the registry lists.
+PROVIDER_VERSION = "0.116.1"
 # The release sites ran before Network 11. The scenario that rekeys state an
 # older release wrote adopts with this one, then moves to PROVIDER_VERSION.
 PROVIDER_UPGRADE_FROM_VERSION = "0.114.0"
