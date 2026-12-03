@@ -29,7 +29,7 @@ UOS_VERSION = "5.1.42"
 # The build behind each version pin, for the error message when a stale local
 # image is what actually booted.
 NETWORK_BUILD = "10.6.109-2"  # rev e016b11
-UOS_BUILD = "5.1.42-7"  # rev 1074ffb, bundles Network 10.6.109
+UOS_BUILD = "5.1.42-9"  # rev 2a87966, bundles Network 10.6.109
 # unifi-emu, which releases the herder binary and the synthetic device image
 # from one tag. The binary carries its matching image reference compiled in,
 # so pinning the version pins both halves and neither can float. No digest:
@@ -38,8 +38,8 @@ EMU_VERSION = "0.6.0"
 
 SEEDED_DIGEST = "sha256:8c28580d7dc0b1988e1b224a3496adfccdf8f06f44b795082b4271d6c766d349"
 SIM_DIGEST = "sha256:d80a24228de03f9d301dfbb845ebec9d641cff7b9a52645b2c6abd4540cd50a6"
-UOS_DIGEST = "sha256:36f03887f1d79513d0b7a0ab207d071f39b315b396e381e67db15a178b2b58b4"
-UOS_SEEDED_DIGEST = "sha256:6efae39bf98fb19ef5ff0c8b30dd998484f640618f98e95782b092d99afd1db4"
+UOS_DIGEST = "sha256:880ff4aab1033eb6aea10db89a55a7498ae2d6fc181628656034f8b70714e5d8"
+UOS_SEEDED_DIGEST = "sha256:5adb8b76dd504cb1793554417398a03c5d39fd0f674c618c05ef39d55f045afd"
 
 SEEDED_IMAGE = f"ghcr.io/jamesbraid/unifi-network:{NETWORK_VERSION}-seeded@{SEEDED_DIGEST}"
 SIM_IMAGE = f"ghcr.io/jamesbraid/unifi-network:{NETWORK_VERSION}-sim@{SIM_DIGEST}"
@@ -58,7 +58,7 @@ UOS_SEEDED_IMAGE = (
 # unifi-containers publishes for a release candidate; like every other tag
 # here they are pinned by digest.
 UOS6_VERSION = "6.0.21"
-UOS6_BUILD = "6.0.21-6"  # rev 1074ffb
+UOS6_BUILD = "6.0.21-8"  # rev 2a87966
 # The Network app each UOS 6 image runs. -rc-seeded boots straight onto
 # Network 11; -rc-upgrade boots onto the 10.6 release with 11 staged beside
 # it, because Network 11 re-keys object ids only when it migrates an existing
@@ -66,8 +66,8 @@ UOS6_BUILD = "6.0.21-6"  # rev 1074ffb
 UOS6_NETWORK_VERSION = "11.0.104"
 UOS6_UPGRADE_FROM_VERSION = "10.6.109"
 
-UOS6_SEEDED_DIGEST = "sha256:c54f6ea7d0770865a25707b3a82af0d5dbe92dfbde2db615eaf68362253a5db7"
-UOS6_UPGRADE_DIGEST = "sha256:941d21d359c3fe81e637735f373b2a26a34d02d3f84c8770a1b583b2bf064946"
+UOS6_SEEDED_DIGEST = "sha256:6f3277296df59ee35ad12aa8c5aca079a7347459c919376fb2974ff0e9a7f81e"
+UOS6_UPGRADE_DIGEST = "sha256:a0f24d1ddb152ffb0de3a6cd3e179258d146142995128c27aa7d621ff48b074d"
 
 UOS6_SEEDED_IMAGE = (
     f"ghcr.io/jamesbraid/unifi-os-server:{UOS6_VERSION}-rc-seeded@{UOS6_SEEDED_DIGEST}"
